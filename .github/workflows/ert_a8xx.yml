@@ -1,0 +1,62 @@
+name: ERT A8xx build
+
+# The A8xx Android driver of the combined workflow, plus patches/ert/*.patch, at a pinned Mesa
+# commit. Uploads the zip as a build artifact only: no tag, release or README commit.
+on:
+  workflow_dispatch:
+    inputs:
+      mesa_commit:
+        description: "Full 40-hex Mesa commit to build (empty = main HEAD)"
+        default: "0cf1e0fca68f257ca4cc11873752a6289bf0f436"
+        required: false
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Dependencies
+        run: |
+          { grep -rl packages.microsoft.com /etc/apt/sources.list.d/ 2>/dev/null || true; } | xargs -r sudo rm -f
+          sudo apt-get update || { sleep 15; sudo apt-get update; }
+          sudo apt-get install -y ninja-build patchelf unzip flex bison git perl python3-pip glslang-tools curl zip patch
+          pip3 install --break-system-packages meson mako
+
+      - name: Build
+        run: |
+          chmod +x build_turnip.sh
+          export BUILD_VERSION="${{ github.run_number }}"
+          export MESA_COMMIT="${{ inputs.mesa_commit }}"
+          export EXTRA_PATCH="patches/a8xx_gen8.patch"
+          export EXTRA_SCRIPT="patches/a825_entry.py:patches/a8xx_shared_mem.py:patches/a8xx_no_double_threadsize.py:patches/a850.py:patches/a830_indexed_draw_split.py"
+          export ERT_PATCHES="patches/ert"
+          ./build_turnip.sh
+
+      - name: Name the driver
+        run: |
+          SRC=$(ls turnip_workdir/mesa-turnip-*.zip | head -1)
+          D=$(mktemp -d)
+          unzip -q "$SRC" -d "$D"
+          python3 - "$D/meta.json" "${{ github.run_number }}" <<'PY'
+          import json, sys
+          p, n = sys.argv[1], sys.argv[2]
+          m = json.load(open(p))
+          m["name"] = f"Turnip ERT A8xx #{n}"
+          m["description"] = "Banners-Turnip A8xx recipe plus the ERT patches (patches/ert)."
+          m["author"] = "kotn3l (fork of The412Banner/Banners-Turnip)"
+          json.dump(m, open(p, "w"), indent=2)
+          PY
+          mkdir -p out
+          (cd "$D" && zip -q - *) > "out/turnip-ert-a8xx-${{ github.run_number }}.zip"
+
+      - name: Upload
+        uses: actions/upload-artifact@v4
+        with:
+          name: turnip-ert-a8xx-${{ github.run_number }}
+          path: out/*.zip

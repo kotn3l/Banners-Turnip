@@ -1,0 +1,49 @@
+From 02057681a4aa88794ff42ec0574ea6853c362982 Mon Sep 17 00:00:00 2001
+From: ert <ert@localhost>
+Date: Wed, 9 Dec 2026 11:14:14 +0100
+Subject: [PATCH] tu/kgsl: ERT LPAC probe
+
+---
+ src/freedreno/vulkan/tu_knl_kgsl.cc | 26 ++++++++++++++++++++++++++
+ 1 file changed, 26 insertions(+)
+
+diff --git a/src/freedreno/vulkan/tu_knl_kgsl.cc b/src/freedreno/vulkan/tu_knl_kgsl.cc
+index dcd675a..6b4b116 100644
+--- a/src/freedreno/vulkan/tu_knl_kgsl.cc
++++ b/src/freedreno/vulkan/tu_knl_kgsl.cc
+@@ -2227,6 +2227,32 @@ tu_knl_kgsl_load(struct tu_instance *instance, int fd)
+    /* preemption is always supported on kgsl */
+    device->has_preemption = true;
+ 
++   /* ERT: probe low-priority async compute (LPAC): whether the kernel
++    * reports it, and whether it lets us create an LPAC context (plain, and
++    * as a compute context at low priority). The contexts are destroyed at once.
++    */
++   {
++      uint32_t lpac = 0;
++      VkResult prop = get_kgsl_prop(fd, KGSL_PROP_IS_LPAC_ENABLED, &lpac, sizeof(lpac));
++      const uint32_t variants[2] = {
++         KGSL_CONTEXT_PREAMBLE | KGSL_CONTEXT_NO_GMEM_ALLOC | KGSL_CONTEXT_LPAC,
++         KGSL_CONTEXT_PREAMBLE | KGSL_CONTEXT_NO_GMEM_ALLOC | KGSL_CONTEXT_LPAC |
++            (KGSL_CONTEXT_TYPE_CL << KGSL_CONTEXT_TYPE_SHIFT) | (15u << KGSL_CONTEXT_PRIORITY_SHIFT),
++      };
++      for (unsigned i = 0; i < 2; i++) {
++         struct kgsl_drawctxt_create req = { .flags = variants[i] };
++         int ret = safe_ioctl(fd, IOCTL_KGSL_DRAWCTXT_CREATE, &req);
++         int err = ret ? errno : 0;
++         mesa_logi("ERT LPAC probe: KGSL_PROP_IS_LPAC_ENABLED %s (%u); context flags 0x%08x: %s (errno %d, id %u)",
++                   prop == VK_SUCCESS ? "read" : "unreadable", lpac, variants[i],
++                   ret ? "refused" : "created", err, ret ? 0 : req.drawctxt_id);
++         if (!ret) {
++            struct kgsl_drawctxt_destroy destroy = { .drawctxt_id = req.drawctxt_id };
++            safe_ioctl(fd, IOCTL_KGSL_DRAWCTXT_DESTROY, &destroy);
++         }
++      }
++   }
++
+    /* KGSL doesn't allow writing the perf counter selector as the expectation is to use the uAPI provided for this. */
+    device->is_perf_cntr_selectable = false;
+ 
+-- 
+2.56.1.windows.2
+

@@ -82,6 +82,16 @@ build_lib_for_android(){
 		patch -p1 -N --fuzz=4 < "../../$EXTRA_PATCH" || echo -e "${red}Warning: partial patch failures, continuing...${nocolor}"
 	fi
 
+	# ERT_PATCHES: a folder of patches applied in name order after EXTRA_PATCH; any that
+	# does not apply cleanly fails the build (unlike EXTRA_PATCH).
+	if [ -n "$ERT_PATCHES" ] && [ -d "../../$ERT_PATCHES" ]; then
+		for p in "../../$ERT_PATCHES"/*.patch; do
+			[ -f "$p" ] || continue
+			echo "Applying $p"
+			git apply --verbose "$p" || { echo -e "${red}$p did not apply, aborting!${nocolor}"; exit 1; }
+		done
+	fi
+
 	# Apply optional Python scripts if EXTRA_SCRIPT is set (colon-separated list)
 	# freedreno_devices.py: reset if patch left it with syntax errors, then re-apply cleanly
 	if [ -n "$EXTRA_SCRIPT" ]; then

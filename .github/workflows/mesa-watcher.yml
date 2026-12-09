@@ -1,8 +1,7 @@
 name: Mesa Upstream Watcher
 
 on:
-  schedule:
-    - cron: '17,47 * * * *' # Twice an hour, away from :00 (GitHub drops many scheduled runs at the top of the hour)
+  # ERT fork: no schedule (the watcher would build and publish releases here).
   workflow_dispatch:
 
 permissions:
