@@ -1,0 +1,221 @@
+From 5f0d84cb1e819cb7b0c4073a24dac798d6c942a0 Mon Sep 17 00:00:00 2001
+From: kotn3l <kotn3l@gmail.com>
+Date: Thu, 10 Dec 2026 23:11:31 +0100
+Subject: [PATCH] tu/kgsl: raw performance queries with countables the kernel
+ selects
+
+KGSL selects performance countables itself (IOCTL_KGSL_PERFCOUNTER_GET)
+and returns the counter register it chose. With TU_DEBUG=perfcraw on
+KGSL, a raw query pool reserves each countable that way, maps the
+register back to the group's counter, skips the select register writes,
+and reads the counter around the query as before. The countables are
+released with the pool.
+---
+ src/freedreno/vulkan/tu_device.cc     |   3 +-
+ src/freedreno/vulkan/tu_device.h      |   3 +
+ src/freedreno/vulkan/tu_knl_kgsl.cc   |   1 +
+ src/freedreno/vulkan/tu_query_pool.cc | 107 ++++++++++++++++++++++++++
+ src/freedreno/vulkan/tu_query_pool.h  |   1 +
+ 5 files changed, 114 insertions(+), 1 deletion(-)
+
+diff --git a/src/freedreno/vulkan/tu_device.cc b/src/freedreno/vulkan/tu_device.cc
+index daa97ad..d3e1fe0 100644
+--- a/src/freedreno/vulkan/tu_device.cc
++++ b/src/freedreno/vulkan/tu_device.cc
+@@ -271,7 +271,8 @@ get_device_extensions(const struct tu_physical_device *device,
+       .KHR_maintenance9 = true,
+       .KHR_map_memory2 = true,
+       .KHR_multiview = true,
+-      .KHR_performance_query = (TU_DEBUG(PERFC) || TU_DEBUG(PERFCRAW)) && device->is_perf_cntr_selectable,
++      .KHR_performance_query = ((TU_DEBUG(PERFC) || TU_DEBUG(PERFCRAW)) && device->is_perf_cntr_selectable) ||
++                               (TU_DEBUG(PERFCRAW) && device->kgsl_perfcntrs),
+       .KHR_pipeline_executable_properties = true,
+       .KHR_pipeline_library = true,
+ #ifdef TU_USE_WSI_PLATFORM
+diff --git a/src/freedreno/vulkan/tu_device.h b/src/freedreno/vulkan/tu_device.h
+index 0ef3a06..3c1bcef 100644
+--- a/src/freedreno/vulkan/tu_device.h
++++ b/src/freedreno/vulkan/tu_device.h
+@@ -153,6 +153,9 @@ struct tu_physical_device
+ 
+    /* Whether performance counter selector registers can be written by userspace CSes. */
+    bool is_perf_cntr_selectable;
++   /* KGSL selects the countables of raw performance queries itself
++    * (IOCTL_KGSL_PERFCOUNTER_GET); Turnip only reads the counters. */
++   bool kgsl_perfcntrs;
+ 
+    struct {
+       bool enable_texel_buffer_emulation : 1;
+diff --git a/src/freedreno/vulkan/tu_knl_kgsl.cc b/src/freedreno/vulkan/tu_knl_kgsl.cc
+index dcd675a..59ed6ae 100644
+--- a/src/freedreno/vulkan/tu_knl_kgsl.cc
++++ b/src/freedreno/vulkan/tu_knl_kgsl.cc
+@@ -2229,6 +2229,7 @@ tu_knl_kgsl_load(struct tu_instance *instance, int fd)
+ 
+    /* KGSL doesn't allow writing the perf counter selector as the expectation is to use the uAPI provided for this. */
+    device->is_perf_cntr_selectable = false;
++   device->kgsl_perfcntrs = true;
+ 
+    device->ubwc_config.highest_bank_bit = highest_bank_bit;
+ 
+diff --git a/src/freedreno/vulkan/tu_query_pool.cc b/src/freedreno/vulkan/tu_query_pool.cc
+index a982a57..68535fe 100644
+--- a/src/freedreno/vulkan/tu_query_pool.cc
++++ b/src/freedreno/vulkan/tu_query_pool.cc
+@@ -23,6 +23,85 @@
+ #include "tu_device.h"
+ #include "tu_rmv.h"
+ 
++#include <errno.h>
++#include <string.h>
++#include <sys/ioctl.h>
++
++/* KGSL's performance counter UAPI (not in msm_kgsl.h here). The kernel
++ * selects the countable and returns the counter register it chose. */
++struct ert_kgsl_perfcounter_get {
++   uint32_t groupid;
++   uint32_t countable;
++   uint32_t offset;
++   uint32_t offset_hi;
++   uint32_t pad;
++};
++
++struct ert_kgsl_perfcounter_put {
++   uint32_t groupid;
++   uint32_t countable;
++   uint32_t pad[2];
++};
++
++#define ERT_IOCTL_KGSL_PERFCOUNTER_GET _IOWR(0x09, 0x38, struct ert_kgsl_perfcounter_get)
++#define ERT_IOCTL_KGSL_PERFCOUNTER_PUT _IOW(0x09, 0x39, struct ert_kgsl_perfcounter_put)
++
++/* KGSL_PERFCOUNTER_GROUP_* of a Mesa counter group, or -1. */
++static int
++ert_kgsl_group(const char *name)
++{
++   static const struct {
++      const char *name;
++      int id;
++   } groups[] = {
++      { "CP", 0x0 },   { "RBBM", 0x1 }, { "PC", 0x2 },   { "VFD", 0x3 },
++      { "HLSQ", 0x4 }, { "VPC", 0x5 },  { "TSE", 0x6 },  { "RAS", 0x7 },
++      { "UCHE", 0x8 }, { "TP", 0x9 },   { "SP", 0xa },   { "RB", 0xb },
++      { "VSC", 0x17 }, { "CCU", 0x18 }, { "LRZ", 0x19 }, { "CMP", 0x1a },
++   };
++   for (unsigned i = 0; i < ARRAY_SIZE(groups); i++) {
++      if (!strcmp(groups[i].name, name))
++         return groups[i].id;
++   }
++   return -1;
++}
++
++/* Reserve a countable through KGSL: the group's counter whose register the
++ * kernel picked, or NULL. */
++static const struct fd_perfcntr_counter *
++ert_kgsl_reserve(struct tu_device *device,
++                 const struct fd_perfcntr_group *group,
++                 const struct fd_perfcntr_countable *countable,
++                 int *kgsl_group)
++{
++   int g = ert_kgsl_group(group->name);
++   *kgsl_group = -1;
++   if (g < 0) {
++      mesa_loge("ERT perfcntr: no KGSL group for %s", group->name);
++      return NULL;
++   }
++   struct ert_kgsl_perfcounter_get get = {};
++   get.groupid = g;
++   get.countable = countable->selector;
++   if (ioctl(device->fd, ERT_IOCTL_KGSL_PERFCOUNTER_GET, &get)) {
++      mesa_loge("ERT perfcntr: get %s.%s: %s", group->name, countable->name, strerror(errno));
++      return NULL;
++   }
++   for (unsigned c = 0; c < group->num_counters; c++) {
++      if (group->counters[c].counter_reg_lo == get.offset) {
++         mesa_logi("ERT perfcntr: %s.%s in counter %u (0x%x)", group->name, countable->name, c, get.offset);
++         *kgsl_group = g;
++         return &group->counters[c];
++      }
++   }
++   mesa_loge("ERT perfcntr: %s.%s: register 0x%x is none of the group's", group->name, countable->name, get.offset);
++   struct ert_kgsl_perfcounter_put put = {};
++   put.groupid = g;
++   put.countable = countable->selector;
++   ioctl(device->fd, ERT_IOCTL_KGSL_PERFCOUNTER_PUT, &put);
++   return NULL;
++}
++
+ #define NSEC_PER_SEC 1000000000ull
+ #define WAIT_TIMEOUT 5
+ #define __COUNTER_REG(CHIP, name) __RBBM_PIPESTAT_ ## name <CHIP>({})
+@@ -297,6 +376,13 @@ tu_query_pool_destroy(struct tu_device *device, struct tu_query_pool *pool,
+       struct tu_perf_query_raw *perf_query = &pool->perf_query.raw;
+ 
+       for (uint32_t i = 0; i < perf_query->counter_index_count; i++) {
++         if (perf_query->data[i].kgsl_group >= 0) {
++            struct ert_kgsl_perfcounter_put put = {};
++            put.groupid = perf_query->data[i].kgsl_group;
++            put.countable = perf_query->data[i].countable->selector;
++            ioctl(device->fd, ERT_IOCTL_KGSL_PERFCOUNTER_PUT, &put);
++            continue;
++         }
+          /* Later passes alias the physical registers reserved by pass 0. */
+          if (perf_query->data[i].pass == 0)
+             fd_perfcntr_release(device->perfcntrs, perf_query->data[i].counter);
+@@ -401,6 +487,9 @@ tu_CreateQueryPool(VkDevice _device,
+                                                  perfcntr_query_capacity(&perf_query->perf_group[i]));
+       }
+ 
++      for (uint32_t i = 0; i < perf_query->counter_index_count; i++)
++         perf_query->data[i].kgsl_group = -1;
++
+       for (uint32_t i = 0; i < perf_query->counter_index_count; i++) {
+          uint32_t gid = 0, cid = 0;
+ 
+@@ -415,6 +504,20 @@ tu_CreateQueryPool(VkDevice _device,
+ 
+          perf_query->data[i].countable = countable;
+ 
++         if (device->physical_device->kgsl_perfcntrs) {
++            /* One pass: the kernel refuses a countable it has no counter for. */
++            perf_query->data[i].pass = 0;
++            perf_query->data[i].counter =
++               ert_kgsl_reserve(device, group, countable, &perf_query->data[i].kgsl_group);
++            if (!perf_query->data[i].counter) {
++               ralloc_free(group_state);
++               tu_query_pool_destroy(device, pool, pAllocator);
++               return vk_errorf(device, VK_ERROR_FEATURE_NOT_PRESENT,
++                                "KGSL has no counter for %s.%s", group->name, countable->name);
++            }
++            continue;
++         }
++
+          struct perfcntr_query_group_state &state = group_state[gid];
+          if (state.next_counter == available_counters) {
+             state.next_counter = 0;
+@@ -1310,6 +1413,10 @@ emit_begin_perf_query_raw(struct tu_cmd_buffer *cmdbuf,
+          emit_perfcntrs_pass_start<CHIP>(has_pred_bit, cs, data->pass);
+       }
+ 
++      /* Under KGSL the kernel selected it (ert_kgsl_reserve). */
++      if (data->kgsl_group >= 0)
++         continue;
++
+       tu_cs_emit_pkt4(cs, data->counter->select_reg, 1);
+       tu_cs_emit(cs, data->countable->selector);
+ 
+diff --git a/src/freedreno/vulkan/tu_query_pool.h b/src/freedreno/vulkan/tu_query_pool.h
+index fcf14db..3059a39 100644
+--- a/src/freedreno/vulkan/tu_query_pool.h
++++ b/src/freedreno/vulkan/tu_query_pool.h
+@@ -29,6 +29,7 @@ struct tu_perf_query_raw_data
+    const struct fd_perfcntr_countable *countable;
+    uint32_t pass;     /* pass index that countables can be requested */
+    uint32_t app_idx;  /* index provided by apps */
++   int kgsl_group;    /* KGSL group the countable was reserved in, or -1 */
+ };
+ 
+ struct tu_perf_query_raw {
+-- 
+2.56.1.windows.2
+
