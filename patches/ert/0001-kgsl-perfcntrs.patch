@@ -1,4 +1,4 @@
-From 5f0d84cb1e819cb7b0c4073a24dac798d6c942a0 Mon Sep 17 00:00:00 2001
+From eb71e583543c94f93f16569780b86caefd91cd2d Mon Sep 17 00:00:00 2001
 From: kotn3l <kotn3l@gmail.com>
 Date: Thu, 10 Dec 2026 23:11:31 +0100
 Subject: [PATCH] tu/kgsl: raw performance queries with countables the kernel
@@ -16,7 +16,8 @@ released with the pool.
  src/freedreno/vulkan/tu_knl_kgsl.cc   |   1 +
  src/freedreno/vulkan/tu_query_pool.cc | 107 ++++++++++++++++++++++++++
  src/freedreno/vulkan/tu_query_pool.h  |   1 +
- 5 files changed, 114 insertions(+), 1 deletion(-)
+ src/vulkan/util/vk_extensions.py      |   5 +-
+ 6 files changed, 117 insertions(+), 3 deletions(-)
 
 diff --git a/src/freedreno/vulkan/tu_device.cc b/src/freedreno/vulkan/tu_device.cc
 index daa97ad..d3e1fe0 100644
@@ -216,6 +217,22 @@ index fcf14db..3059a39 100644
  };
  
  struct tu_perf_query_raw {
+diff --git a/src/vulkan/util/vk_extensions.py b/src/vulkan/util/vk_extensions.py
+index 60a6356..2aaa584 100644
+--- a/src/vulkan/util/vk_extensions.py
++++ b/src/vulkan/util/vk_extensions.py
+@@ -315,8 +315,9 @@ ALLOWED_ANDROID_VERSION = {
+     "VK_KHR_spirv_1_4": 30,
+     "VK_KHR_pipeline_executable_properties": 30,
+     "VK_KHR_shader_clock": 30,
+-    # blocked by testVulkanBlockedExtensions
+-    # "VK_KHR_performance_query": 30,
++    # blocked by testVulkanBlockedExtensions; allowed in the ERT build, where
++    # Turnip offers it only with TU_DEBUG=perfcraw
++    "VK_KHR_performance_query": 30,
+     "VK_KHR_shader_non_semantic_info": 30,
+     "VK_KHR_copy_commands2": 30,
+     # on android12-tests-release
 -- 
 2.56.1.windows.2
 
