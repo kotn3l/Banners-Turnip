@@ -1,7 +1,7 @@
-From 08278822c9b2ac6c8786dd5e793a196a90538dfb Mon Sep 17 00:00:00 2001
+From ff16b228cb77ec5f3b05e495ca35d2a944e49462 Mon Sep 17 00:00:00 2001
 From: kotn3l <kotn3l@gmail.com>
-Date: Fri, 11 Dec 2026 12:09:19 +0100
-Subject: [PATCH] DroidDeck: scripts/autotune_bandwidth.py
+Date: Fri, 11 Dec 2026 12:12:41 +0100
+Subject: [PATCH 10/17] DroidDeck: scripts/autotune_bandwidth.py
 
 GMEM autotuner bandwidth multiplier 11 -> 10
 

@@ -1,7 +1,7 @@
-From 31090def71a9d6cceb469eaa08a14108b03cf096 Mon Sep 17 00:00:00 2001
+From 6c50b64da7d1ad266ae6ac6ee1abeaca1e7ee0ac Mon Sep 17 00:00:00 2001
 From: kotn3l <kotn3l@gmail.com>
-Date: Fri, 11 Dec 2026 12:09:18 +0100
-Subject: [PATCH] DroidDeck: scripts/a8xx_lrz_color_mask.py
+Date: Fri, 11 Dec 2026 12:12:41 +0100
+Subject: [PATCH 09/17] DroidDeck: scripts/a8xx_lrz_color_mask.py
 
 A8XX blend state emits GRAS_LRZ_COLOR_COMP_MASK from the per-MRT write masks (Vauzi-17/710)
 
@@ -11,10 +11,10 @@ From https://github.com/Droid-Deck/Drivers (GPL-3.0).
  1 file changed, 6 insertions(+), 1 deletion(-)
 
 diff --git a/src/freedreno/vulkan/tu_pipeline.cc b/src/freedreno/vulkan/tu_pipeline.cc
-index 1d70684..6f48b9f 100644
+index e514b8d..870c529 100644
 --- a/src/freedreno/vulkan/tu_pipeline.cc
 +++ b/src/freedreno/vulkan/tu_pipeline.cc
-@@ -3345,7 +3345,7 @@ tu6_blend_size(struct tu_device *dev,
+@@ -3368,7 +3368,7 @@ tu6_blend_size(struct tu_device *dev,
  {
     unsigned num_rts = alpha_to_coverage_enable ?
        MAX2(cb->attachment_count, 1) : cb->attachment_count;
@@ -23,7 +23,7 @@ index 1d70684..6f48b9f 100644
  }
  
  template <chip CHIP>
-@@ -3414,6 +3414,7 @@ tu6_emit_blend(struct tu_cs *cs,
+@@ -3437,6 +3437,7 @@ tu6_emit_blend(struct tu_cs *cs,
                                            .sample_mask = sample_mask));
  
     unsigned num_remapped_rts = 0;
@@ -31,7 +31,7 @@ index 1d70684..6f48b9f 100644
     for (unsigned i = 0; i < num_rts; i++) {
        if (cal->color_map[i] == MESA_VK_ATTACHMENT_UNUSED)
           continue;
-@@ -3421,6 +3422,8 @@ tu6_emit_blend(struct tu_cs *cs,
+@@ -3444,6 +3445,8 @@ tu6_emit_blend(struct tu_cs *cs,
        num_remapped_rts = MAX2(num_remapped_rts, remapped_idx + 1);
        const struct vk_color_blend_attachment_state *att = &cb->attachments[i];
        if ((cb->color_write_enables & (1u << i)) && i < cb->attachment_count) {
@@ -40,7 +40,7 @@ index 1d70684..6f48b9f 100644
           const enum a3xx_rb_blend_opcode color_op = tu6_blend_op(att->color_blend_op);
           const enum adreno_rb_blend_factor src_color_factor =
              tu6_blend_factor(static_cast<VkBlendFactor>(att->src_color_blend_factor));
-@@ -3473,6 +3476,8 @@ tu6_emit_blend(struct tu_cs *cs,
+@@ -3496,6 +3499,8 @@ tu6_emit_blend(struct tu_cs *cs,
     }
     tu_cs_emit_regs(cs, A6XX_SP_PS_MRT_CNTL(.mrt = num_remapped_rts));
     tu_cs_emit_regs(cs, A6XX_RB_PS_MRT_CNTL(.mrt = num_remapped_rts));

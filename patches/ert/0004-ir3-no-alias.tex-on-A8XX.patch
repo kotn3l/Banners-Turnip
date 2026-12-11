@@ -1,7 +1,7 @@
-From 8c21cb4e40e604c2a94583f6ba73397cde8c6a22 Mon Sep 17 00:00:00 2001
+From 59376d28afcf753ed86911f7dd85cd3418f75b06 Mon Sep 17 00:00:00 2001
 From: kotn3l <kotn3l@gmail.com>
 Date: Fri, 11 Dec 2026 12:07:47 +0100
-Subject: [PATCH] ir3: no alias.tex on A8XX
+Subject: [PATCH 04/17] ir3: no alias.tex on A8XX
 
 On Adreno 840, alias.tex from const sources made samples read wrong
 descriptors in part of a draw (Elden Ring's tessellated ocean: texture
@@ -10,6 +10,7 @@ geometry flicker. Without alias.tex both are correct, and the saved
 instructions made no measurable GPU-time difference in game.
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+(cherry picked from commit 8c21cb4e40e604c2a94583f6ba73397cde8c6a22)
 ---
  src/freedreno/ir3/ir3_compiler.c | 8 +++++++-
  1 file changed, 7 insertions(+), 1 deletion(-)

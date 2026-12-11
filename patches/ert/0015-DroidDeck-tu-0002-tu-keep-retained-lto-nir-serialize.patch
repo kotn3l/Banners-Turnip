@@ -1,7 +1,8 @@
-From 939823d0264e316c6d3f31d308798d8dd8efe061 Mon Sep 17 00:00:00 2001
+From c75e200d7ef5840687344284987eced37be9234b Mon Sep 17 00:00:00 2001
 From: kotn3l <kotn3l@gmail.com>
-Date: Fri, 11 Dec 2026 12:09:20 +0100
-Subject: [PATCH] DroidDeck: tu/0002-tu-keep-retained-lto-nir-serialized.patch
+Date: Fri, 11 Dec 2026 12:12:43 +0100
+Subject: [PATCH 15/17] DroidDeck:
+ tu/0002-tu-keep-retained-lto-nir-serialized.patch
 
 Keep the NIR that pipeline libraries retain for link-time optimization serialized, so Counter-Strike 2's pipeline pre-warm no longer exhausts Android's memory mapping limit and crashes in vkCreateGraphicsPipelines
 
@@ -11,10 +12,10 @@ From https://github.com/Droid-Deck/Drivers (GPL-3.0).
  1 file changed, 58 insertions(+), 14 deletions(-)
 
 diff --git a/src/freedreno/vulkan/tu_pipeline.cc b/src/freedreno/vulkan/tu_pipeline.cc
-index 6f48b9f..2cce677 100644
+index 870c529..40201f3 100644
 --- a/src/freedreno/vulkan/tu_pipeline.cc
 +++ b/src/freedreno/vulkan/tu_pipeline.cc
-@@ -1656,7 +1656,7 @@ tu_nir_shaders_destroy(struct vk_device *device,
+@@ -1671,7 +1671,7 @@ tu_nir_shaders_destroy(struct vk_device *device,
        container_of(object, struct tu_nir_shaders, base);
  
     for (unsigned i = 0; i < ARRAY_SIZE(shaders->nir); i++)
@@ -23,7 +24,7 @@ index 6f48b9f..2cce677 100644
  
     vk_pipeline_cache_object_finish(&shaders->base);
     vk_free(&device->alloc, shaders);
-@@ -1694,9 +1694,10 @@ tu_nir_shaders_serialize(struct vk_pipeline_cache_object *object,
+@@ -1709,9 +1709,10 @@ tu_nir_shaders_serialize(struct vk_pipeline_cache_object *object,
        container_of(object, struct tu_nir_shaders, base);
  
     for (unsigned i = 0; i < ARRAY_SIZE(shaders->nir); i++) {
@@ -36,7 +37,7 @@ index 6f48b9f..2cce677 100644
        } else {
           blob_write_uint8(blob, 0);
        }
-@@ -1721,14 +1722,44 @@ tu_nir_shaders_deserialize(struct vk_pipeline_cache *cache,
+@@ -1736,14 +1737,44 @@ tu_nir_shaders_deserialize(struct vk_pipeline_cache *cache,
  
     for (unsigned i = 0; i < ARRAY_SIZE(shaders->nir); i++) {
        if (blob_read_uint8(blob)) {
@@ -83,7 +84,7 @@ index 6f48b9f..2cce677 100644
  static struct tu_nir_shaders *
  tu_nir_cache_lookup(struct vk_pipeline_cache *cache,
                      const void *key_data, size_t key_size,
-@@ -1801,6 +1832,7 @@ tu_pipeline_builder_compile_shaders(struct tu_pipeline_builder *builder,
+@@ -1822,6 +1853,7 @@ tu_pipeline_builder_compile_shaders(struct tu_pipeline_builder *builder,
     nir_shader *nir[ARRAY_SIZE(stage_infos)] = { NULL };
     struct tu_shader *shaders[ARRAY_SIZE(stage_infos)] = { NULL };
     nir_shader *post_link_nir[ARRAY_SIZE(nir)] = { NULL };
@@ -91,7 +92,7 @@ index 6f48b9f..2cce677 100644
     char *nir_initial_disasm[ARRAY_SIZE(stage_infos)] = { NULL };
     bool cache_hit = false;
  
-@@ -1901,10 +1933,12 @@ tu_pipeline_builder_compile_shaders(struct tu_pipeline_builder *builder,
+@@ -1922,10 +1954,12 @@ tu_pipeline_builder_compile_shaders(struct tu_pipeline_builder *builder,
           struct tu_graphics_lib_pipeline *library = builder->libraries[i];
  
           for (unsigned j = 0; j < ARRAY_SIZE(library->shaders); j++) {
@@ -107,7 +108,7 @@ index 6f48b9f..2cce677 100644
                 keys[j] = library->shaders[j].key;
                 must_compile = true;
              }
-@@ -2059,12 +2093,22 @@ tu_pipeline_builder_compile_shaders(struct tu_pipeline_builder *builder,
+@@ -2082,12 +2116,22 @@ tu_pipeline_builder_compile_shaders(struct tu_pipeline_builder *builder,
        if (retain_nir) {
           nir_shaders =
              tu_nir_shaders_init(builder->device, &nir_blake3, sizeof(nir_blake3));
@@ -131,7 +132,7 @@ index 6f48b9f..2cce677 100644
           }
  
           nir_shaders = tu_nir_cache_insert(builder->cache, nir_shaders);
-@@ -2124,8 +2168,8 @@ done:
+@@ -2147,8 +2191,8 @@ done:
     if (nir_shaders) {
        for (mesa_shader_stage stage = MESA_SHADER_VERTEX;
             stage < ARRAY_SIZE(nir); stage = static_cast<mesa_shader_stage>(stage + 1)) {
@@ -142,7 +143,7 @@ index 6f48b9f..2cce677 100644
           }
        }
     }
-@@ -2139,8 +2183,8 @@ done:
+@@ -2162,8 +2206,8 @@ done:
        for (mesa_shader_stage stage = MESA_SHADER_VERTEX;
             stage < ARRAY_SIZE(library->shaders);
             stage = static_cast<mesa_shader_stage>(stage + 1)) {
@@ -153,7 +154,7 @@ index 6f48b9f..2cce677 100644
              keys[stage] = library->shaders[stage].key;
           }
  
-@@ -2183,7 +2227,7 @@ done:
+@@ -2206,7 +2250,7 @@ done:
        for (mesa_shader_stage stage = MESA_SHADER_VERTEX;
             stage < ARRAY_SIZE(library->shaders);
             stage = static_cast<mesa_shader_stage>(stage + 1)) {

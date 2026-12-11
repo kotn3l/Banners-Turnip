@@ -1,7 +1,8 @@
-From 11adc86f25982977124dfeba0a9b5a6c2510c38e Mon Sep 17 00:00:00 2001
+From 3ef4a4684aa77f79d6b4a2ba6b16e341cd627a97 Mon Sep 17 00:00:00 2001
 From: kotn3l <kotn3l@gmail.com>
-Date: Fri, 11 Dec 2026 12:09:20 +0100
-Subject: [PATCH] DroidDeck: tu/0003-tu-release-oversized-cs-bos-on-reset.patch
+Date: Fri, 11 Dec 2026 12:12:43 +0100
+Subject: [PATCH 16/17] DroidDeck:
+ tu/0003-tu-release-oversized-cs-bos-on-reset.patch
 
 Release a command stream's kept BO on reset when it is far larger than what was recorded, so command buffers an app recycles stop growing toward the largest stream they ever held (Counter-Strike 2 gained about 150 MiB a minute)
 

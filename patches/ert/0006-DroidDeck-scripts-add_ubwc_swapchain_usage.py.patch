@@ -1,7 +1,7 @@
-From 06ea7b9fe7fbc69745b44faffce65c9f55cee6e9 Mon Sep 17 00:00:00 2001
+From 89a492098587c063d9861d6180a18a572cf47279 Mon Sep 17 00:00:00 2001
 From: kotn3l <kotn3l@gmail.com>
-Date: Fri, 11 Dec 2026 12:09:17 +0100
-Subject: [PATCH] DroidDeck: scripts/add_ubwc_swapchain_usage.py
+Date: Fri, 11 Dec 2026 12:12:40 +0100
+Subject: [PATCH 06/17] DroidDeck: scripts/add_ubwc_swapchain_usage.py
 
 Request UBWC-compressed swapchain buffers through the AHB usage answer (by Leb-Sun)
 
@@ -13,10 +13,10 @@ From https://github.com/Droid-Deck/Drivers (GPL-3.0).
  3 files changed, 12 insertions(+), 2 deletions(-)
 
 diff --git a/src/freedreno/vulkan/tu_device.cc b/src/freedreno/vulkan/tu_device.cc
-index d3e1fe0..672bdb1 100644
+index 40db806..9fe096d 100644
 --- a/src/freedreno/vulkan/tu_device.cc
 +++ b/src/freedreno/vulkan/tu_device.cc
-@@ -1902,6 +1902,7 @@ tu_physical_device_init(struct tu_physical_device *device,
+@@ -1973,6 +1973,7 @@ tu_physical_device_init(struct tu_physical_device *device,
     tu_get_properties(device, &device->vk.properties);
  
     device->vk.supported_sync_types = device->sync_types;

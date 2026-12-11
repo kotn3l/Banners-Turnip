@@ -1,7 +1,7 @@
-From 4a1e409475e6a0ccfe9470f24bfb6f12ea55a4a5 Mon Sep 17 00:00:00 2001
+From d8fd14671c70053fd113c0c0f82fb3fb6791607f Mon Sep 17 00:00:00 2001
 From: kotn3l <kotn3l@gmail.com>
-Date: Fri, 11 Dec 2026 12:09:20 +0100
-Subject: [PATCH] DroidDeck: tu/0005-tu-a8xx-a2-alpha-precision.patch
+Date: Fri, 11 Dec 2026 12:12:43 +0100
+Subject: [PATCH 17/17] DroidDeck: tu/0005-tu-a8xx-a2-alpha-precision.patch
 
 Rescale the 2-bit alpha of A2B10G10R10 textures that A8xx under KGSL samples as thirds instead of exact 0, 1/3, 2/3, 1 steps, so alpha tests and alpha-derived masks match on every API, not only DXVK and VKD3D (Mesa MR 45973)
 
@@ -68,7 +68,7 @@ index 7cf7ea4..e98dbc7 100644
     uint64_t base_addr;
     uint64_t ubwc_addr;
 diff --git a/src/freedreno/vulkan/tu_device.cc b/src/freedreno/vulkan/tu_device.cc
-index 672bdb1..bf05fa6 100644
+index 9fe096d..2053ab5 100644
 --- a/src/freedreno/vulkan/tu_device.cc
 +++ b/src/freedreno/vulkan/tu_device.cc
 @@ -100,6 +100,10 @@ tu_physical_device_compiler_options_init(struct tu_physical_device *device,
@@ -83,7 +83,7 @@ index 672bdb1..bf05fa6 100644
      * initialized until after compiler creation so we have to add it to the
      * shader hash instead, since the compiler is only created with the logical
 diff --git a/src/freedreno/vulkan/tu_device.h b/src/freedreno/vulkan/tu_device.h
-index f57bceb..28e68c7 100644
+index ff6dd58..2498722 100644
 --- a/src/freedreno/vulkan/tu_device.h
 +++ b/src/freedreno/vulkan/tu_device.h
 @@ -163,7 +163,8 @@ struct tu_physical_device
@@ -513,7 +513,7 @@ index 0000000..31451fd
 +
 +#endif /* TU_NIR_A2_ALPHA_WORKAROUND_H */
 diff --git a/src/freedreno/vulkan/tu_shader.cc b/src/freedreno/vulkan/tu_shader.cc
-index 1da28b4..5947fd7 100644
+index 02aa708..44a1fb0 100644
 --- a/src/freedreno/vulkan/tu_shader.cc
 +++ b/src/freedreno/vulkan/tu_shader.cc
 @@ -22,6 +22,7 @@
@@ -579,7 +579,7 @@ index 1da28b4..5947fd7 100644
        .access = static_cast<enum gl_access_qualifier>(ACCESS_NON_WRITEABLE | ACCESS_CAN_REORDER | ACCESS_CAN_SPECULATE),
        .align_mul = 4, .align_offset = 0);
  }
-@@ -1656,7 +1670,8 @@ tu_lower_io(nir_shader *shader, struct tu_device *dev,
+@@ -1711,7 +1725,8 @@ tu_lower_io(nir_shader *shader, struct tu_device *dev,
  
     if (dev->physical_device->compiler_options.enable_ssbo_emulation ||
         (dev->physical_device->compiler_options.enable_texel_buffer_emulation &&
@@ -589,7 +589,7 @@ index 1da28b4..5947fd7 100644
        const_state->num_bindless_base_addresses = layout->num_sets;
  
        if (dev->physical_device->reserved_set_idx >= 0) {
-@@ -3747,6 +3762,11 @@ tu_shader_create(struct tu_device *dev,
+@@ -3810,6 +3825,11 @@ tu_shader_create(struct tu_device *dev,
        NIR_PASS(_, nir, tu_nir_lower_ssbo_address_size, &lower_ssbo_state);
     }
  
@@ -602,10 +602,10 @@ index 1da28b4..5947fd7 100644
        .api_wavesize = key->api_wavesize,
        .real_wavesize = key->real_wavesize,
 diff --git a/src/freedreno/vulkan/tu_shader.h b/src/freedreno/vulkan/tu_shader.h
-index e729d44..fd29738 100644
+index cc9f4e8..238b08e 100644
 --- a/src/freedreno/vulkan/tu_shader.h
 +++ b/src/freedreno/vulkan/tu_shader.h
-@@ -177,6 +177,13 @@ tu_nir_lower_ray_queries(nir_shader *nir);
+@@ -185,6 +185,13 @@ tu_nir_lower_ray_queries(nir_shader *nir);
  bool
  tu_nir_lower_demote_samples(nir_shader *nir);
  

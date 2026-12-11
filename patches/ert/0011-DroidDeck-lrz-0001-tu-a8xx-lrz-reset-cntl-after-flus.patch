@@ -1,7 +1,8 @@
-From a08484b7cdc01ddacd6d0dc6a8412e16adbbb0a1 Mon Sep 17 00:00:00 2001
+From 7b532650da771615017295bcc53d5b383a24fa20 Mon Sep 17 00:00:00 2001
 From: kotn3l <kotn3l@gmail.com>
-Date: Fri, 11 Dec 2026 12:09:19 +0100
-Subject: [PATCH] DroidDeck: lrz/0001-tu-a8xx-lrz-reset-cntl-after-flush.patch
+Date: Fri, 11 Dec 2026 12:12:42 +0100
+Subject: [PATCH 11/17] DroidDeck:
+ lrz/0001-tu-a8xx-lrz-reset-cntl-after-flush.patch
 
 Reset the LRZ controls after the end-of-pass LRZ flush on A8XX, as freedreno does, so a large fast-cleared LRZ buffer no longer hangs the GPU
 

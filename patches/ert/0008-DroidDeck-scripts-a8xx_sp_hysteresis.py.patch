@@ -1,7 +1,7 @@
-From 87e644eb7d116ad409a527c993d9bb51e680c89b Mon Sep 17 00:00:00 2001
+From 0cae805b81835c95980a9804ed5900fc2211efb5 Mon Sep 17 00:00:00 2001
 From: kotn3l <kotn3l@gmail.com>
-Date: Fri, 11 Dec 2026 12:09:18 +0100
-Subject: [PATCH] DroidDeck: scripts/a8xx_sp_hysteresis.py
+Date: Fri, 11 Dec 2026 12:12:41 +0100
+Subject: [PATCH 08/17] DroidDeck: scripts/a8xx_sp_hysteresis.py
 
 A8XX preamble sets the VS and PS shader-processor hysteresis the proprietary driver uses (Vauzi-17/710)
 
@@ -11,10 +11,10 @@ From https://github.com/Droid-Deck/Drivers (GPL-3.0).
  1 file changed, 4 insertions(+), 1 deletion(-)
 
 diff --git a/src/freedreno/vulkan/tu_cmd_buffer.cc b/src/freedreno/vulkan/tu_cmd_buffer.cc
-index 0a7c8d9..2e2bec4 100644
+index 860639e..4c825cc 100644
 --- a/src/freedreno/vulkan/tu_cmd_buffer.cc
 +++ b/src/freedreno/vulkan/tu_cmd_buffer.cc
-@@ -2399,8 +2399,11 @@ tu6_init_static_regs(struct tu_device *dev, struct tu_cs *cs)
+@@ -2413,8 +2413,11 @@ tu6_init_static_regs(struct tu_device *dev, struct tu_cs *cs)
     tu_cs_emit_write_reg(cs, REG_A6XX_VFD_RENDER_MODE, 0x00000000);
  
     tu_cs_emit_regs(cs, A6XX_RB_ALPHA_TEST_CNTL()); /* always disable alpha test */

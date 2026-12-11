@@ -1,7 +1,7 @@
-From 5c252868502266806d4bf25c366cf99cd1c914db Mon Sep 17 00:00:00 2001
+From 1c46b5225fa803b0225172ad83374d2f8022b8bf Mon Sep 17 00:00:00 2001
 From: kotn3l <kotn3l@gmail.com>
-Date: Fri, 11 Dec 2026 12:09:17 +0100
-Subject: [PATCH] DroidDeck: scripts/add_aimapper_gralloc.py
+Date: Fri, 11 Dec 2026 12:12:40 +0100
+Subject: [PATCH 05/17] DroidDeck: scripts/add_aimapper_gralloc.py
 
 IMapper5 stable-C gralloc backend loaded as an SP-HAL (by Leb-Sun)
 

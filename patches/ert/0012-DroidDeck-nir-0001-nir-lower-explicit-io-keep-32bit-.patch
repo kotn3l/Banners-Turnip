@@ -1,7 +1,7 @@
-From e7b4f6633e589beb58ed95facf2266dbf687c0e7 Mon Sep 17 00:00:00 2001
+From bc2f3fe172771d89794a99ca7ae54efbd80ea32b Mon Sep 17 00:00:00 2001
 From: kotn3l <kotn3l@gmail.com>
-Date: Fri, 11 Dec 2026 12:09:19 +0100
-Subject: [PATCH] DroidDeck:
+Date: Fri, 11 Dec 2026 12:12:42 +0100
+Subject: [PATCH 12/17] DroidDeck:
  nir/0001-nir-lower-explicit-io-keep-32bit-offset-wrap.patch
 
 Keep the 32-bit wrap of SSBO byte offsets when NIR pre-shifts array strides, so vkd3d-proton's UE5 Nanite hardware-raster cluster stores are no longer dropped (by K11MCH1)
