@@ -1,0 +1,76 @@
+From 43713420f199a530f2c546c4edf844c81f959d71 Mon Sep 17 00:00:00 2001
+From: kotn3l <kotn3l@gmail.com>
+Date: Fri, 11 Dec 2026 11:38:45 +0100
+Subject: [PATCH] ir3: ERT_IR3_ALIAS_SKIP picks alias.tex source kinds to leave
+ out (experiment)
+
+Bitmask: 1 = const, 2 = immediate, 4 = GPR. For finding which kind of
+alias.tex source gives wrong texture reads on A8XX.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/freedreno/ir3/ir3_alias.c | 34 +++++++++++++++++++++++++++++++++-
+ 1 file changed, 33 insertions(+), 1 deletion(-)
+
+diff --git a/src/freedreno/ir3/ir3_alias.c b/src/freedreno/ir3/ir3_alias.c
+index 6517722..13c0256 100644
+--- a/src/freedreno/ir3/ir3_alias.c
++++ b/src/freedreno/ir3/ir3_alias.c
+@@ -6,6 +6,25 @@
+ #include "ir3.h"
+ #include "ir3_shader.h"
+ 
++#include "util/u_debug.h"
++
++/* ERT experiment: ERT_IR3_ALIAS_SKIP is a bitmask of alias.tex source kinds
++ * not to alias: 1 = const, 2 = immediate, 4 = GPR. For finding which kind
++ * gives wrong texture reads on A8XX.
++ */
++#define ERT_SKIP_CONST 1
++#define ERT_SKIP_IMMED 2
++#define ERT_SKIP_GPR   4
++
++static unsigned
++ert_alias_skip(void)
++{
++   static int64_t skip = -1;
++   if (skip < 0)
++      skip = debug_get_num_option("ERT_IR3_ALIAS_SKIP", 0);
++   return (unsigned)skip;
++}
++
+ #define MAX_ALIASES 16
+ 
+ static bool
+@@ -57,6 +76,18 @@ can_alias_srcs_of_def(struct ir3_register *src)
+       if (!has_valid_alias_flags(def_src)) {
+          return false;
+       }
++      if ((def_src->flags & IR3_REG_CONST) &&
++          (ert_alias_skip() & ERT_SKIP_CONST)) {
++         return false;
++      }
++      if ((def_src->flags & IR3_REG_IMMED) &&
++          (ert_alias_skip() & ERT_SKIP_IMMED)) {
++         return false;
++      }
++      if (!(def_src->flags & (IR3_REG_CONST | IR3_REG_IMMED)) &&
++          (ert_alias_skip() & ERT_SKIP_GPR)) {
++         return false;
++      }
+    }
+ 
+    return def_instr->opc == OPC_META_COLLECT ||
+@@ -98,7 +129,8 @@ alias_srcs(struct ir3_instruction *instr, const struct ir3_compiler *compiler)
+       bool can_alias = can_alias_src(src);
+ 
+       if (!can_alias || !can_alias_srcs_of_def(src)) {
+-         if (can_alias && num_aliases + 1 <= MAX_ALIASES) {
++         if (can_alias && num_aliases + 1 <= MAX_ALIASES &&
++             !(ert_alias_skip() & ERT_SKIP_GPR)) {
+             src->flags |= (IR3_REG_FIRST_ALIAS | IR3_REG_ALIAS);
+             num_aliases++;
+             progress = true;
+-- 
+2.56.1.windows.2
+
