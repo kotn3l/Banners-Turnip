@@ -36,6 +36,9 @@ jobs:
           export EXTRA_PATCH="patches/a8xx_gen8.patch"
           export EXTRA_SCRIPT="patches/a825_entry.py:patches/a8xx_shared_mem.py:patches/a8xx_no_double_threadsize.py:patches/a850.py:patches/a830_indexed_draw_split.py"
           export ERT_PATCHES="patches/ert"
+          # Keep an unstripped copy (and a -g build) for profiling; the shipped driver is
+          # stripped the same way as without it.
+          export SYMBOLS_DIR="$PWD/symbols-work"
           ./build_turnip.sh
 
       - name: Name the driver
@@ -60,3 +63,13 @@ jobs:
         with:
           name: turnip-ert-a8xx-${{ github.run_number }}
           path: out/*.zip
+
+      - name: Upload symbols
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: symbols-ert-a8xx-${{ github.run_number }}
+          path: |
+            symbols-work/unstripped.so
+            symbols-work/debug.so
+          if-no-files-found: ignore
