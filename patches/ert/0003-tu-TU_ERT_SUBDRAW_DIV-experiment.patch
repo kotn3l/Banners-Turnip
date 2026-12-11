@@ -1,0 +1,41 @@
+From 15a4a6afe0f6dfd755d455f2a2ecd409388a2f1d Mon Sep 17 00:00:00 2001
+From: kotn3l <kotn3l@gmail.com>
+Date: Fri, 11 Dec 2026 11:17:34 +0100
+Subject: [PATCH] tu: TU_ERT_SUBDRAW_DIV divides the tessellation subdraw size
+ (experiment)
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/freedreno/vulkan/tu_cmd_buffer.cc | 9 +++++++++
+ 1 file changed, 9 insertions(+)
+
+diff --git a/src/freedreno/vulkan/tu_cmd_buffer.cc b/src/freedreno/vulkan/tu_cmd_buffer.cc
+index 8df2e0e..0a7c8d9 100644
+--- a/src/freedreno/vulkan/tu_cmd_buffer.cc
++++ b/src/freedreno/vulkan/tu_cmd_buffer.cc
+@@ -14,6 +14,8 @@
+ #include "vk_render_pass.h"
+ #include "vk_util.h"
+ 
++#include "util/u_debug.h"
++
+ #include "common/freedreno_gpu_event.h"
+ #include "common/freedreno_lrz.h"
+ #include "common/freedreno_vrs.h"
+@@ -8873,6 +8875,13 @@ tu6_draw_common(struct tu_cmd_buffer *cmd,
+       if (CHIP >= A8XX)
+          subdraw_size /= 2;
+ 
++      /* ERT experiment: TU_ERT_SUBDRAW_DIV=n makes subdraws n times smaller
++       * (more of them), to see how a draw's subdraws relate to a bug.
++       */
++      static const int64_t subdraw_div =
++         MAX2(debug_get_num_option("TU_ERT_SUBDRAW_DIV", 1), 1);
++      subdraw_size = MAX2(subdraw_size / (uint32_t) subdraw_div, 1u);
++
+       /* convert from # of patches to draw count */
+       subdraw_size *= cmd->vk.dynamic_graphics_state.ts.patch_control_points;
+ 
+-- 
+2.56.1.windows.2
+
