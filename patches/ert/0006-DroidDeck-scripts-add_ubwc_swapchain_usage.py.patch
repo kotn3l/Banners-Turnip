@@ -1,0 +1,64 @@
+From 06ea7b9fe7fbc69745b44faffce65c9f55cee6e9 Mon Sep 17 00:00:00 2001
+From: kotn3l <kotn3l@gmail.com>
+Date: Fri, 11 Dec 2026 12:09:17 +0100
+Subject: [PATCH] DroidDeck: scripts/add_ubwc_swapchain_usage.py
+
+Request UBWC-compressed swapchain buffers through the AHB usage answer (by Leb-Sun)
+
+From https://github.com/Droid-Deck/Drivers (GPL-3.0).
+---
+ src/freedreno/vulkan/tu_device.cc       |  1 +
+ src/vulkan/runtime/vk_android.c         | 11 +++++++++--
+ src/vulkan/runtime/vk_physical_device.h |  2 ++
+ 3 files changed, 12 insertions(+), 2 deletions(-)
+
+diff --git a/src/freedreno/vulkan/tu_device.cc b/src/freedreno/vulkan/tu_device.cc
+index d3e1fe0..672bdb1 100644
+--- a/src/freedreno/vulkan/tu_device.cc
++++ b/src/freedreno/vulkan/tu_device.cc
+@@ -1902,6 +1902,7 @@ tu_physical_device_init(struct tu_physical_device *device,
+    tu_get_properties(device, &device->vk.properties);
+ 
+    device->vk.supported_sync_types = device->sync_types;
++   device->vk.ahb_vendor_usage_compressed = 0x10000000ull;
+ 
+    device->queue_families[device->num_queue_families++] =
+       (struct tu_queue_family) {
+diff --git a/src/vulkan/runtime/vk_android.c b/src/vulkan/runtime/vk_android.c
+index 11b8564..a5ca8e8 100644
+--- a/src/vulkan/runtime/vk_android.c
++++ b/src/vulkan/runtime/vk_android.c
+@@ -1345,8 +1345,15 @@ vk_android_get_ahb_image_properties(
+ 
+    ahb_usage_props =
+       vk_find_struct(props->pNext, ANDROID_HARDWARE_BUFFER_USAGE_ANDROID);
+-   if (ahb_usage_props)
+-      ahb_usage_props->androidHardwareBufferUsage = ahb_usage;
++   if (ahb_usage_props) {
++      uint64_t alloc_usage = ahb_usage;
++
++      if (!(alloc_usage & (AHARDWAREBUFFER_USAGE_CPU_READ_MASK |
++                           AHARDWAREBUFFER_USAGE_CPU_WRITE_MASK)))
++         alloc_usage |= pdevice->ahb_vendor_usage_compressed;
++
++      ahb_usage_props->androidHardwareBufferUsage = alloc_usage;
++   }
+ 
+    return VK_SUCCESS;
+ }
+diff --git a/src/vulkan/runtime/vk_physical_device.h b/src/vulkan/runtime/vk_physical_device.h
+index 383cf01..392adc6 100644
+--- a/src/vulkan/runtime/vk_physical_device.h
++++ b/src/vulkan/runtime/vk_physical_device.h
+@@ -117,6 +117,8 @@ struct vk_physical_device {
+     * expensive for objects that aren't hit.
+     */
+    const struct vk_pipeline_cache_object_ops *const *pipeline_cache_import_ops;
++
++   uint64_t ahb_vendor_usage_compressed;
+ };
+ 
+ VK_DEFINE_HANDLE_CASTS(vk_physical_device, base, VkPhysicalDevice,
+-- 
+2.56.1.windows.2
+

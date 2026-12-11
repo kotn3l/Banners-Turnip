@@ -1,0 +1,33 @@
+From e7b4f6633e589beb58ed95facf2266dbf687c0e7 Mon Sep 17 00:00:00 2001
+From: kotn3l <kotn3l@gmail.com>
+Date: Fri, 11 Dec 2026 12:09:19 +0100
+Subject: [PATCH] DroidDeck:
+ nir/0001-nir-lower-explicit-io-keep-32bit-offset-wrap.patch
+
+Keep the 32-bit wrap of SSBO byte offsets when NIR pre-shifts array strides, so vkd3d-proton's UE5 Nanite hardware-raster cluster stores are no longer dropped (by K11MCH1)
+
+From https://github.com/Droid-Deck/Drivers (GPL-3.0).
+---
+ src/compiler/nir/nir_lower_explicit_io.c | 6 ++++++
+ 1 file changed, 6 insertions(+)
+
+diff --git a/src/compiler/nir/nir_lower_explicit_io.c b/src/compiler/nir/nir_lower_explicit_io.c
+index 0a8aa0d..7a898c3 100644
+--- a/src/compiler/nir/nir_lower_explicit_io.c
++++ b/src/compiler/nir/nir_lower_explicit_io.c
+@@ -1251,6 +1251,12 @@ explicit_io_offset_from_deref(nir_builder *b, nir_deref_instr *deref,
+          offset = nir_amul_imm(b, index, stride);
+       }
+ 
++      /* Keep ((index * stride) mod 2^32) >> shift: vkd3d-proton raw buffer
++       * indices rely on the 32-bit byte offset wrapping.
++       */
++      if (shift && offset_bit_size == 32)
++         offset = nir_iand_imm(b, offset, UINT32_MAX >> shift);
++
+       return offset;
+    }
+ 
+-- 
+2.56.1.windows.2
+

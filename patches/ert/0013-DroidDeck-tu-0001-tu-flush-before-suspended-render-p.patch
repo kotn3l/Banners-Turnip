@@ -1,0 +1,34 @@
+From 4351bc72668086df62e6a1a80b96476044f27478 Mon Sep 17 00:00:00 2001
+From: kotn3l <kotn3l@gmail.com>
+Date: Fri, 11 Dec 2026 12:09:19 +0100
+Subject: [PATCH] DroidDeck:
+ tu/0001-tu-flush-before-suspended-render-pass-chain.patch
+
+Emit the pending cache flushes where a suspended dynamic render pass chain starts, so indirect draws in vkd3d-proton render passes split across command buffers no longer read their arguments before the compute pass writes them (UE5 Nanite and virtual shadow maps, by K11MCH1)
+
+From https://github.com/Droid-Deck/Drivers (GPL-3.0).
+---
+ src/freedreno/vulkan/tu_cmd_buffer.cc | 7 +++++++
+ 1 file changed, 7 insertions(+)
+
+diff --git a/src/freedreno/vulkan/tu_cmd_buffer.cc b/src/freedreno/vulkan/tu_cmd_buffer.cc
+index 2e2bec4..91eae11 100644
+--- a/src/freedreno/vulkan/tu_cmd_buffer.cc
++++ b/src/freedreno/vulkan/tu_cmd_buffer.cc
+@@ -7583,6 +7583,13 @@ tu_CmdBeginRendering(VkCommandBuffer commandBuffer,
+    cmd->state.suspending = suspending;
+    cmd->state.resuming = resuming;
+ 
++   /* A chain still suspended at vkEndCommandBuffer() is rendered from a new
++    * command buffer by tu_insert_dynamic_cmdbufs(), which starts with no
++    * pending flushes, so emit the flushes of earlier barriers here.
++    */
++   if (suspending && !resuming)
++      tu_emit_cache_flush<CHIP>(cmd);
++
+    if (!resuming && cmd->device->dbg_renderpass_stomp_cs) {
+       tu_cs_emit_call(&cmd->cs, cmd->device->dbg_renderpass_stomp_cs);
+       cmd->state.dirty |= TU_CMD_DIRTY_COMPUTE_DESC_SETS;
+-- 
+2.56.1.windows.2
+

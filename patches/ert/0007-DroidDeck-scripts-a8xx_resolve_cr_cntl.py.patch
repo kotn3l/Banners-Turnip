@@ -1,0 +1,27 @@
+From 4cd7a35a8bab22e51ab4131e04b2ac5465e3e74a Mon Sep 17 00:00:00 2001
+From: kotn3l <kotn3l@gmail.com>
+Date: Fri, 11 Dec 2026 12:09:18 +0100
+Subject: [PATCH] DroidDeck: scripts/a8xx_resolve_cr_cntl.py
+
+A8XX preamble sets RB_RESOLVE_CR_CNTL to 1 as the proprietary driver does (Vauzi-17/710)
+
+From https://github.com/Droid-Deck/Drivers (GPL-3.0).
+---
+ src/freedreno/common/freedreno_devices.py | 1 +
+ 1 file changed, 1 insertion(+)
+
+diff --git a/src/freedreno/common/freedreno_devices.py b/src/freedreno/common/freedreno_devices.py
+index a603e4a..4dce40a 100644
+--- a/src/freedreno/common/freedreno_devices.py
++++ b/src/freedreno/common/freedreno_devices.py
+@@ -1462,6 +1462,7 @@ a8xx_base_raw_magic_regs = [
+         [A6XXRegs.REG_A6XX_RB_UNKNOWN_881D,   0x00000000],
+         [A6XXRegs.REG_A6XX_RB_UNKNOWN_881E,   0x00000000],
+         [A6XXRegs.REG_A7XX_RB_LRZ_CNTL2,      0x00000000],
++        [A6XXRegs.REG_A8XX_RB_RESOLVE_CR_CNTL, 0x00000001],
+         [A6XXRegs.REG_A8XX_RB_RESOLVE_CNTL_5, 0x00000001],
+ 
+         [A6XXRegs.REG_A7XX_SP_UNKNOWN_AB01,   0x00000000],
+-- 
+2.56.1.windows.2
+

@@ -1,0 +1,38 @@
+From 8c21cb4e40e604c2a94583f6ba73397cde8c6a22 Mon Sep 17 00:00:00 2001
+From: kotn3l <kotn3l@gmail.com>
+Date: Fri, 11 Dec 2026 12:07:47 +0100
+Subject: [PATCH] ir3: no alias.tex on A8XX
+
+On Adreno 840, alias.tex from const sources made samples read wrong
+descriptors in part of a draw (Elden Ring's tessellated ocean: texture
+reads past a straight edge returned 0), and aliases from GPRs made
+geometry flicker. Without alias.tex both are correct, and the saved
+instructions made no measurable GPU-time difference in game.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/freedreno/ir3/ir3_compiler.c | 8 +++++++-
+ 1 file changed, 7 insertions(+), 1 deletion(-)
+
+diff --git a/src/freedreno/ir3/ir3_compiler.c b/src/freedreno/ir3/ir3_compiler.c
+index c4a05b7..21ba12e 100644
+--- a/src/freedreno/ir3/ir3_compiler.c
++++ b/src/freedreno/ir3/ir3_compiler.c
+@@ -359,7 +359,13 @@ ir3_compiler_create(struct fd_device *dev, const struct fd_dev_id *dev_id,
+       compiler->has_shfl = true;
+       compiler->mergedregs = true;
+ 
+-      compiler->has_alias_tex = (compiler->gen >= 7);
++      /* Not on A8XX: on Adreno 840, alias.tex from const sources makes
++       * samples read wrong descriptors in part of a draw (a tessellated ocean
++       * whose texture reads come back 0 past a straight edge), and aliases
++       * from GPRs make geometry flicker. Without aliases both are correct;
++       * the instructions they save made no measurable GPU-time difference.
++       */
++      compiler->has_alias_tex = (compiler->gen == 7);
+ 
+       if (compiler->gen == 7) {
+          compiler->delay_slots.alu_to_alu = 2;
+-- 
+2.56.1.windows.2
+

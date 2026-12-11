@@ -1,0 +1,28 @@
+From 08278822c9b2ac6c8786dd5e793a196a90538dfb Mon Sep 17 00:00:00 2001
+From: kotn3l <kotn3l@gmail.com>
+Date: Fri, 11 Dec 2026 12:09:19 +0100
+Subject: [PATCH] DroidDeck: scripts/autotune_bandwidth.py
+
+GMEM autotuner bandwidth multiplier 11 -> 10
+
+From https://github.com/Droid-Deck/Drivers (GPL-3.0).
+---
+ src/freedreno/vulkan/tu_autotune.cc | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/src/freedreno/vulkan/tu_autotune.cc b/src/freedreno/vulkan/tu_autotune.cc
+index ce8927f..b62e6d3 100644
+--- a/src/freedreno/vulkan/tu_autotune.cc
++++ b/src/freedreno/vulkan/tu_autotune.cc
+@@ -1089,7 +1089,7 @@ struct tu_autotune::rp_history {
+          /* Drawcalls access GMEM in GMEM rendering, but we do not want to ignore them completely.  The state changes
+           * between tiles also have an overhead.  The magic numbers of 11 and 10 are randomly chosen.
+           */
+-         gmem_bandwidth = (gmem_bandwidth * 11 + total_draw_call_bandwidth) / 10;
++         gmem_bandwidth = (gmem_bandwidth * 10 + total_draw_call_bandwidth) / 10;
+ 
+          bool select_sysmem = sysmem_bandwidth <= gmem_bandwidth;
+          render_mode mode = select_sysmem ? render_mode::SYSMEM : render_mode::GMEM;
+-- 
+2.56.1.windows.2
+
