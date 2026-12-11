@@ -1,0 +1,38 @@
+From 30071707581c29a14bef0cb0ce3a9c0beec4b41b Mon Sep 17 00:00:00 2001
+From: kotn3l <kotn3l@gmail.com>
+Date: Fri, 11 Dec 2026 02:24:47 +0100
+Subject: [PATCH] tu: 2x larger tess factor/param buffers on A8XX
+
+The ocean's control shader writes 96 dwords per patch, so a subdraw held
+341 patches and each ocean draw ran as about 66 subdraws. With 2x the
+buffers it runs as 33. 4x cut patches off.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/freedreno/vulkan/tu_device.h | 10 +++++++---
+ 1 file changed, 7 insertions(+), 3 deletions(-)
+
+diff --git a/src/freedreno/vulkan/tu_device.h b/src/freedreno/vulkan/tu_device.h
+index 3c1bcef..e41f296 100644
+--- a/src/freedreno/vulkan/tu_device.h
++++ b/src/freedreno/vulkan/tu_device.h
+@@ -521,9 +521,13 @@ struct TU_TESS<chip_range(CHIP <= A7XX)> {
+ 
+ template <chip CHIP>
+ struct TU_TESS<chip_range(CHIP >= A8XX)> {
+-   /* for gen8, buffers are sized for two draws: */
+-   static const size_t FACTOR_SIZE = 0x4040;
+-   static const size_t PARAM_SIZE = 0x40000;
++   /* for gen8, buffers are sized for two draws. ERT: 2x the blob's sizes, so
++    * that heavily tessellated draws split into fewer subdraws. 4x (1365
++    * patches of 96 dwords per subdraw) cut patches off: the hardware seems
++    * to take at most 1024 patches a subdraw; the blob never passes 682.
++    */
++   static const size_t FACTOR_SIZE = 2 * 0x4040;
++   static const size_t PARAM_SIZE = 2 * 0x40000;
+    static const size_t BO_SIZE = FACTOR_SIZE + PARAM_SIZE;
+ };
+ 
+-- 
+2.56.1.windows.2
+
