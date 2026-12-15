@@ -1,0 +1,100 @@
+From 7b1006fa0b6fabd6919a319a6d604eccad5f9d65 Mon Sep 17 00:00:00 2001
+From: kotn3l <kotn3l@gmail.com>
+Date: Tue, 15 Dec 2026 11:08:24 +0100
+Subject: [PATCH] tu: no barrier after each occlusion query in sysmem render
+ passes
+
+On A8XX every occlusion query paused in draw_cs ended with a wait for idle
+and CP_BARRIER, so each query drained the GPU: a game that brackets every
+occlusion-test box with a query ran them one at a time (120 boxes, 1.6 ms).
+The barrier keeps the next tile's ZPASS_DONE pair on the same slot from
+racing the accumulation into slot->result, which only happens in GMEM, so
+it now runs only there (CP_COND_REG_EXEC on RENDER_MODE). In sysmem one
+barrier at the end of the render pass lets the results land.
+---
+ src/freedreno/vulkan/tu_cmd_buffer.cc | 12 ++++++++++++
+ src/freedreno/vulkan/tu_query_pool.cc | 24 ++++++++++++++++++++----
+ 2 files changed, 32 insertions(+), 4 deletions(-)
+
+diff --git a/src/freedreno/vulkan/tu_cmd_buffer.cc b/src/freedreno/vulkan/tu_cmd_buffer.cc
+index 174cc20..17acc6c 100644
+--- a/src/freedreno/vulkan/tu_cmd_buffer.cc
++++ b/src/freedreno/vulkan/tu_cmd_buffer.cc
+@@ -3522,6 +3522,18 @@ tu6_sysmem_render_end(struct tu_cmd_buffer *cmd, struct tu_cs *cs,
+    tu_cs_emit_pkt7(cs, CP_SKIP_IB2_ENABLE_GLOBAL, 1);
+    tu_cs_emit(cs, 0x0);
+ 
++   /* Occlusion queries paused in draw_cs skip their barrier in sysmem
++    * (emit_occlusion_query_pause): one here lets their accumulated results
++    * land before the render pass ends.
++    */
++   if (cmd->state.rp.has_zpass_done_sample_count_write_in_rp) {
++      tu_cs_emit_wfi(cs);
++      if (CHIP >= A8XX) {
++         tu_cs_emit_pkt7(cs, CP_BARRIER, 1);
++         tu_cs_emit(cs, 1);
++      }
++   }
++
+    if (cmd->state.fdm_any_subsampled) {
+       for (unsigned i = 0; i < cmd->state.pass->attachment_count; i++) {
+          if (i != cmd->state.pass->fragment_density_map.attachment &&
+diff --git a/src/freedreno/vulkan/tu_query_pool.cc b/src/freedreno/vulkan/tu_query_pool.cc
+index 68535fe..fadb0e0 100644
+--- a/src/freedreno/vulkan/tu_query_pool.cc
++++ b/src/freedreno/vulkan/tu_query_pool.cc
+@@ -1618,7 +1618,8 @@ template <chip CHIP>
+ static void
+ emit_occlusion_query_pause(struct tu_cmd_buffer *cmdbuf,
+                            struct tu_cs *cs,
+-                           uint64_t slot_iova)
++                           uint64_t slot_iova,
++                           bool in_draw_cs)
+ {
+    /* Pausing happens in a few steps:
+     *    1) Set the slot->end to UINT64_MAX.
+@@ -1680,7 +1681,21 @@ emit_occlusion_query_pause(struct tu_cmd_buffer *cmdbuf,
+                                        .write_accum_sample_count_diff = true).value);
+       tu_cs_emit_qw(cs, begin_iova);
+ 
+-      emit_counter_barrier<CHIP>(cs);
++      if (in_draw_cs) {
++         /* The barrier keeps the next tile's pair on this slot from racing
++          * the accumulation into slot->result. In sysmem draw_cs runs once
++          * and nothing touches the slot again inside the render pass, so
++          * there the barrier only drained the GPU after every query: one
++          * barrier at the end of the render pass (tu6_sysmem_render_end)
++          * lets the results land instead.
++          */
++         tu_cond_exec_start(cs, CP_COND_REG_EXEC_0_MODE(RENDER_MODE) |
++                                CP_COND_REG_EXEC_0_GMEM);
++         emit_counter_barrier<CHIP>(cs);
++         tu_cond_exec_end(cs);
++      } else {
++         emit_counter_barrier<CHIP>(cs);
++      }
+    }
+ }
+ 
+@@ -1700,7 +1715,8 @@ emit_end_occlusion_query(struct tu_cmd_buffer *cmdbuf,
+    struct tu_cs *cs = &cmdbuf->cs;
+    if (cmdbuf->state.pass) {
+       emit_occlusion_query_pause<CHIP>(cmdbuf, &cmdbuf->draw_cs,
+-                                       occlusion_query_slot_iova(pool, query));
++                                       occlusion_query_slot_iova(pool, query),
++                                       true);
+ 
+       /* Technically, queries should be tracked per-subpass, but here we track
+        * at the render pass level to simply the code a bit. This is safe
+@@ -1829,7 +1845,7 @@ tu_occlusion_query_draws_end(struct tu_cmd_buffer *cmd, struct tu_cs *cs)
+ {
+    uint64_t iova = cmd->state.rendering_occlusion_query_iova;
+    if (iova)
+-      emit_occlusion_query_pause<CHIP>(cmd, cs, iova);
++      emit_occlusion_query_pause<CHIP>(cmd, cs, iova, false);
+ }
+ TU_GENX(tu_occlusion_query_draws_end);
+ 
+-- 
+2.56.1.windows.2
+
