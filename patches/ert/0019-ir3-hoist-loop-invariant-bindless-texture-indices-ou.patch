@@ -1,4 +1,4 @@
-From 85a82096fb319d5bade638d6322dcb7099abffa2 Mon Sep 17 00:00:00 2001
+From e623f6bd916a2a4a1a3fcd41297cbca0629f4657 Mon Sep 17 00:00:00 2001
 From: kotn3l <kotn3l@gmail.com>
 Date: Tue, 15 Dec 2026 19:14:17 +0100
 Subject: [PATCH] ir3: hoist loop-invariant bindless texture indices out of
@@ -13,22 +13,23 @@ every loop. The index then stays in GPRs across the loop, which may raise
 register pressure and lower the wave count. A7XX avoids the movs with
 alias.tex, which is off on A8XX.
 ---
- src/freedreno/ir3/ir3_compiler_nir.c | 82 ++++++++++++++++++++++++++++
- 1 file changed, 82 insertions(+)
+ src/freedreno/ir3/ir3_compiler_nir.c | 91 ++++++++++++++++++++++++++++
+ 1 file changed, 91 insertions(+)
 
 diff --git a/src/freedreno/ir3/ir3_compiler_nir.c b/src/freedreno/ir3/ir3_compiler_nir.c
-index c07f0f7..50b3d26 100644
+index c07f0f7..4b6d1ee 100644
 --- a/src/freedreno/ir3/ir3_compiler_nir.c
 +++ b/src/freedreno/ir3/ir3_compiler_nir.c
-@@ -5873,6 +5873,86 @@ writes_3d_image(nir_shader *nir)
+@@ -5873,6 +5873,95 @@ writes_3d_image(nir_shader *nir)
     return false;
  }
  
 +/* ERT experiment: a bindless sample's texture/sampler index is an s2en
 + * source that must be a GPR (cat5 takes no const or shared sources), so a
-+ * loop-invariant index read from the const file becomes a collect of movs
-+ * from it inside the loop, run on every iteration. Move those movs and the
-+ * collect to the nearest dominating block outside every loop; the index then
++ * loop-invariant index read from the const file becomes a collect of it
++ * inside the loop, which RA turns into movs run on every iteration. Move the
++ * collect (and any movs it reads) to the nearest dominating block outside
++ * every loop; the index then
 + * stays in GPRs across the loop. (On A7XX alias.tex avoids the movs; it is off
 + * on A8XX.) Costs register pressure: may lower the wave count.
 + */
@@ -81,9 +82,15 @@ index c07f0f7..50b3d26 100644
 +         if (collect->opc != OPC_META_COLLECT || collect->block->loop_depth == 0)
 +            continue;
 +
++         /* ir3_cp folds the movs into the collect: its sources are then const
++          * or immediate registers, and RA makes the movs where the collect is.
++          */
 +         bool hoistable = true;
 +         foreach_src (src, collect) {
-+            if (!src->def || !ert_hoistable_mov(src->def->instr)) {
++            bool ok = src->def ? ert_hoistable_mov(src->def->instr)
++                               : (src->flags & (IR3_REG_CONST | IR3_REG_IMMED)) &&
++                                    !(src->flags & IR3_REG_RELATIV);
++            if (!ok) {
 +               hoistable = false;
 +               break;
 +            }
@@ -92,6 +99,8 @@ index c07f0f7..50b3d26 100644
 +            continue;
 +
 +         foreach_src (src, collect) {
++            if (!src->def)
++               continue;
 +            struct ir3_instruction *mov = src->def->instr;
 +            if (mov->block->loop_depth > 0)
 +               ert_move_to_block(mov, target);
@@ -107,7 +116,7 @@ index c07f0f7..50b3d26 100644
  int
  ir3_compile_shader_nir(struct ir3_compiler *compiler,
                         struct ir3_shader *shader,
-@@ -6160,6 +6240,8 @@ ir3_compile_shader_nir(struct ir3_compiler *compiler,
+@@ -6160,6 +6249,8 @@ ir3_compile_shader_nir(struct ir3_compiler *compiler,
        IR3_PASS(ir, ir3_dce, so);
     }
  
