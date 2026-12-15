@@ -1,0 +1,36 @@
+From 56f0f68e365ca3a199dd47e58e10081453fc1329 Mon Sep 17 00:00:00 2001
+From: kotn3l <kotn3l@gmail.com>
+Date: Tue, 15 Dec 2026 18:36:08 +0100
+Subject: [PATCH] ir3: A7XX's ALU -> ALU delay on A8XX
+
+A8XX fell back to A6XX's delay slots (alu_to_alu 3, non_alu 6,
+cat3_src2_read 2): every dependent pair of ALU instructions got one nop
+more than on A7XX (2). On Adreno 840 an ALU-bound fragment shader (a
+game's fog ray march) had about a third of its instruction slots as
+nops. All three of A7XX's values together lost the device early in a
+game's first frames; this takes only alu_to_alu = 2, the one behind
+most of the nops.
+---
+ src/freedreno/ir3/ir3_compiler.c | 6 ++++++
+ 1 file changed, 6 insertions(+)
+
+diff --git a/src/freedreno/ir3/ir3_compiler.c b/src/freedreno/ir3/ir3_compiler.c
+index 21ba12e..2ca227c 100644
+--- a/src/freedreno/ir3/ir3_compiler.c
++++ b/src/freedreno/ir3/ir3_compiler.c
+@@ -372,6 +372,12 @@ ir3_compiler_create(struct fd_device *dev, const struct fd_dev_id *dev_id,
+          compiler->delay_slots.non_alu = 5;
+          compiler->delay_slots.cat3_src2_read = 1;
+       }
++      /* A8XX kept A6XX's delays (3, 6, 2), which pad every dependent pair of
++       * ALU instructions with one more nop than A7XX. All three of A7XX's
++       * (2, 5, 1) lost the device on Adreno 840; this tries ALU -> ALU alone.
++       */
++      if (compiler->gen >= 8)
++         compiler->delay_slots.alu_to_alu = 2;
+    } else {
+       compiler->max_const_pipeline = 512;
+       compiler->max_const_geom = 512;
+-- 
+2.56.1.windows.2
+
