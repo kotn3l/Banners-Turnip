@@ -1,0 +1,216 @@
+From bf69f600ead4cd52b1c855ec3c3e643d7bf0be95 Mon Sep 17 00:00:00 2001
+From: Danylo Piliaiev <dpiliaiev@igalia.com>
+Date: Sat, 5 Dec 2026 18:33:14 +0300
+Subject: [PATCH 1/4] freedreno: split the occupancy and WG wave limits for
+ Adreno 840/829
+
+max_waves was used for two different limits, both 16:
+- how many waves the hardware keeps resident at once, which ir3 uses to
+  model occupancy and RA uses to decide how many registers a shader may
+  take for free;
+- how many waves one workgroup may have, which is exposed through the API.
+
+Adreno 840 keeps more waves resident than 16. It has max occupancy of
+32 waves of 64 threads. Measured on A840 (with max 16 occupancy we would
+not expect a drop until after 16 registers):
+
+```
+  registers per thread    2    4    8   10   16
+  resident waves        384  384  384  288  192   (12 register files)
+```
+
+Make max_waves only the resident-wave limit, and add max_wg_waves
+for the workgroup and API limits.
+
+Credits to Artem Peshkov for finding and measuring this.
+
+Assisted-by: LLM
+Signed-off-by: Danylo Piliaiev <dpiliaiev@igalia.com>
+Part-of: <https://gitlab.freedesktop.org/mesa/mesa/-/merge_requests/47215>
+---
+ src/freedreno/common/freedreno_dev_info.h         | 5 +++++
+ src/freedreno/common/freedreno_dev_info.py        | 6 ++++--
+ src/freedreno/common/freedreno_devices.py         | 6 ++++++
+ src/freedreno/ir3/ir3_compiler.c                  | 2 +-
+ src/freedreno/ir3/ir3_nir.c                       | 2 +-
+ src/freedreno/vulkan/tu_device.cc                 | 4 ++--
+ src/gallium/drivers/freedreno/a5xx/fd5_compute.c  | 2 +-
+ src/gallium/drivers/freedreno/a6xx/fd6_compute.cc | 2 +-
+ src/gallium/drivers/freedreno/freedreno_screen.c  | 2 +-
+ 9 files changed, 22 insertions(+), 9 deletions(-)
+
+diff --git a/src/freedreno/common/freedreno_dev_info.h b/src/freedreno/common/freedreno_dev_info.h
+index 9553d958..e1833a1f 100644
+--- a/src/freedreno/common/freedreno_dev_info.h
++++ b/src/freedreno/common/freedreno_dev_info.h
+@@ -63,6 +63,11 @@ struct fd_dev_info {
+    /* The maximum number of simultaneous waves per core. */
+    uint32_t max_waves;
+ 
++   /* The maximum number of waves of threadsize_base in one workgroup, the
++    * limit exposed through the API.
++    */
++   uint32_t max_wg_waves;
++
+    /* Local Memory (i.e. shared memory in GL/Vulkan) and compute shader
+     * const registers, as well as other things not relevant here, share the
+     * same storage space, called the Local Buffer or LB. This is the size of
+diff --git a/src/freedreno/common/freedreno_dev_info.py b/src/freedreno/common/freedreno_dev_info.py
+index 8ddb8a5a..175813d9 100644
+--- a/src/freedreno/common/freedreno_dev_info.py
++++ b/src/freedreno/common/freedreno_dev_info.py
+@@ -138,7 +138,7 @@ class GPUInfo(Struct):
+                  cs_shared_mem_size, num_sp_cores, wave_granularity, fibers_per_sp,
+                  highest_bank_bit = 0, ubwc_swizzle = 0x7, macrotile_mode = 0,
+                  threadsize_base = 64, max_waves = 16, compute_lb_size = 0,
+-                 reg_size_vec4 = 0, gmem_size = 0):
++                 reg_size_vec4 = 0, gmem_size = 0, max_wg_waves = 0):
+         self.chip          = chip.value
+         self.props = Struct()
+         self.props.reg_size_vec4 = reg_size_vec4
+@@ -155,6 +155,7 @@ class GPUInfo(Struct):
+         self.fibers_per_sp = fibers_per_sp
+         self.threadsize_base = threadsize_base
+         self.max_waves     = max_waves
++        self.max_wg_waves  = max_wg_waves or max_waves
+         self.highest_bank_bit = highest_bank_bit
+         self.ubwc_swizzle = ubwc_swizzle
+         self.macrotile_mode = macrotile_mode
+@@ -260,7 +261,7 @@ class A6xxGPUInfo(GPUInfo):
+                  raw_magic_regs = None, highest_bank_bit = 15,
+                  ubwc_swizzle = 0x6, macrotile_mode = 1,
+                  threadsize_base = 64, max_waves = 16, num_slices = 0,
+-                 gmem_size = 0):
++                 gmem_size = 0, max_wg_waves = 0):
+         if chip == CHIP.A6XX:
+             compute_lb_size = 0
+         else:
+@@ -283,6 +284,7 @@ class A6xxGPUInfo(GPUInfo):
+                          macrotile_mode = macrotile_mode,
+                          threadsize_base    = threadsize_base,
+                          max_waves    = max_waves,
++                         max_wg_waves = max_wg_waves,
+                          compute_lb_size = compute_lb_size,
+                          gmem_size = gmem_size)
+ 
+diff --git a/src/freedreno/common/freedreno_devices.py b/src/freedreno/common/freedreno_devices.py
+index b7b79aa2..0ff656b5 100644
+--- a/src/freedreno/common/freedreno_devices.py
++++ b/src/freedreno/common/freedreno_devices.py
+@@ -1649,6 +1649,8 @@ add_gpus([
+         cs_shared_mem_size = 32 * 1024,
+         wave_granularity = 2,
+         fibers_per_sp = 64 * 2 * 32,
++        max_waves = 32,
++        max_wg_waves = 16,
+         raw_magic_regs = a8xx_base_raw_magic_regs,
+     ))
+ 
+@@ -1669,6 +1671,8 @@ add_gpus([
+         cs_shared_mem_size = 32 * 1024,
+         wave_granularity = 2,
+         fibers_per_sp = 64 * 2 * 32,
++        max_waves = 32,
++        max_wg_waves = 16,
+         raw_magic_regs = a8xx_base_raw_magic_regs,
+     ))
+ 
+@@ -1690,6 +1694,8 @@ add_gpus([
+         cs_shared_mem_size = 32 * 1024,
+         wave_granularity = 2,
+         fibers_per_sp = 64 * 2 * 32,
++        max_waves = 32,
++        max_wg_waves = 16,
+         raw_magic_regs = a8xx_base_raw_magic_regs,
+     ))
+ 
+diff --git a/src/freedreno/ir3/ir3_compiler.c b/src/freedreno/ir3/ir3_compiler.c
+index 21ba12ec..9b7fe661 100644
+--- a/src/freedreno/ir3/ir3_compiler.c
++++ b/src/freedreno/ir3/ir3_compiler.c
+@@ -491,7 +491,7 @@ ir3_compiler_create(struct fd_device *dev, const struct fd_dev_id *dev_id,
+          compiler->nir_options.max_workgroup_count[1] =
+          compiler->nir_options.max_workgroup_count[2] = 65535;
+       compiler->nir_options.max_workgroup_invocations =
+-         dev_info->threadsize_base * dev_info->max_waves;
++         dev_info->threadsize_base * dev_info->max_wg_waves;
+       if ((compiler->gen >= 6) && dev_info->props.supports_double_threadsize)
+          compiler->nir_options.max_workgroup_invocations *= 2;
+ 
+diff --git a/src/freedreno/ir3/ir3_nir.c b/src/freedreno/ir3/ir3_nir.c
+index d00d5e6e..b8a317d9 100644
+--- a/src/freedreno/ir3/ir3_nir.c
++++ b/src/freedreno/ir3/ir3_nir.c
+@@ -1561,7 +1561,7 @@ ir3_nir_set_threadsize(struct ir3_shader_variant *v, const nir_shader *s)
+        * worry about the workgroup fitting.
+        */
+       if (compiler->gen < 6 &&
+-          threads_per_wg > compiler->info->threadsize_base * compiler->info->max_waves) {
++          threads_per_wg > compiler->info->threadsize_base * compiler->info->max_wg_waves) {
+          v->shader_options.real_wavesize = IR3_DOUBLE_ONLY;
+       } else if (compiler->gen < 6 && info->workgroup_size_variable) {
+          /* A variable workgroup size cannot force the doubled threadsize: a
+diff --git a/src/freedreno/vulkan/tu_device.cc b/src/freedreno/vulkan/tu_device.cc
+index 2053ab5f..102b1037 100644
+--- a/src/freedreno/vulkan/tu_device.cc
++++ b/src/freedreno/vulkan/tu_device.cc
+@@ -1163,7 +1163,7 @@ tu_get_physical_device_properties_1_3(struct tu_physical_device *pdevice,
+ {
+    p->minSubgroupSize = tu_min_subgroup_size(pdevice);
+    p->maxSubgroupSize = tu_subgroup_size(pdevice);
+-   p->maxComputeWorkgroupSubgroups = pdevice->info->max_waves *
++   p->maxComputeWorkgroupSubgroups = pdevice->info->max_wg_waves *
+       pdevice->info->threadsize_base / p->minSubgroupSize;
+    /* Only compute and fragment shaders can run with a doubled wave size, the
+     * geometry stages always run at threadsize_base.  So when we expose the
+@@ -1310,7 +1310,7 @@ tu_get_properties(struct tu_physical_device *pdevice,
+       props->maxComputeWorkGroupCount[1] =
+       props->maxComputeWorkGroupCount[2] = 65535;
+    props->maxComputeWorkGroupInvocations =
+-      tu_subgroup_size(pdevice) * pdevice->info->max_waves;
++      tu_subgroup_size(pdevice) * pdevice->info->max_wg_waves;
+    props->maxComputeWorkGroupSize[0] =
+       props->maxComputeWorkGroupSize[1] =
+       props->maxComputeWorkGroupSize[2] =
+diff --git a/src/gallium/drivers/freedreno/a5xx/fd5_compute.c b/src/gallium/drivers/freedreno/a5xx/fd5_compute.c
+index 254744cc..646b1c8d 100644
+--- a/src/gallium/drivers/freedreno/a5xx/fd5_compute.c
++++ b/src/gallium/drivers/freedreno/a5xx/fd5_compute.c
+@@ -180,7 +180,7 @@ fd5_get_compute_state_info(struct pipe_context *pctx, void *cso, struct pipe_com
+ 
+    uint32_t threadsize = threadsize_base << v->info.double_threadsize;
+ 
+-   cinfo->max_threads = threadsize * info->max_waves;
++   cinfo->max_threads = threadsize * info->max_wg_waves;
+    cinfo->simd_sizes = threadsize;
+    cinfo->preferred_simd_size = threadsize;
+ 
+diff --git a/src/gallium/drivers/freedreno/a6xx/fd6_compute.cc b/src/gallium/drivers/freedreno/a6xx/fd6_compute.cc
+index b09dfd69..fb2ad84c 100644
+--- a/src/gallium/drivers/freedreno/a6xx/fd6_compute.cc
++++ b/src/gallium/drivers/freedreno/a6xx/fd6_compute.cc
+@@ -335,7 +335,7 @@ fd6_get_compute_state_info(struct pipe_context *pctx, void *cso, struct pipe_com
+    const struct fd_dev_info *info = fd_context(pctx)->screen->info;
+    uint32_t threadsize_base = info->threadsize_base;
+ 
+-   cinfo->max_threads = threadsize_base * info->max_waves;
++   cinfo->max_threads = threadsize_base * info->max_wg_waves;
+    cinfo->simd_sizes = threadsize_base;
+    cinfo->preferred_simd_size = threadsize_base;
+ 
+diff --git a/src/gallium/drivers/freedreno/freedreno_screen.c b/src/gallium/drivers/freedreno/freedreno_screen.c
+index a30759d1..1dbabf87 100644
+--- a/src/gallium/drivers/freedreno/freedreno_screen.c
++++ b/src/gallium/drivers/freedreno/freedreno_screen.c
+@@ -398,7 +398,7 @@ fd_init_compute_caps(struct fd_screen *screen)
+    if (screen->info->props.supports_double_threadsize)
+       caps->subgroup_sizes |= 2 * screen->info->threadsize_base;
+ 
+-   caps->max_subgroups = screen->info->max_waves;
++   caps->max_subgroups = screen->info->max_wg_waves;
+ 
+    caps->max_variable_threads_per_block = compiler->max_variable_workgroup_size;
+ }
+-- 
+2.56.1.windows.2
+

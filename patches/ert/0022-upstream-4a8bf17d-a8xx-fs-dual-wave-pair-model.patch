@@ -1,0 +1,305 @@
+From 7a4f3e5dc97afc88bca1e7848acefa4971ac4473 Mon Sep 17 00:00:00 2001
+From: Danylo Piliaiev <dpiliaiev@igalia.com>
+Date: Tue, 8 Dec 2026 13:20:23 +0100
+Subject: [PATCH 2/4] freedreno,ir3: model dual wave pair dispatch of A8XX FS
+
+On A8XX, FS wave pairs are dispatched two at a time with
+SP_PS_CNTL_1.WAVE_PAIR_MODE = 0, the value we and the proprietary
+driver have always used. The two pairs get registers together, so FS
+waves get registers four waves at a time, and the number of resident
+FS waves per register file of Adreno 8XX is:
+
+```
+   min(32, floor(128 / (2 * regs)) * 4)
+```
+and not
+```
+   min(32, floor(128 / regs) * 2)
+```
+which ir3 uses for all stages before this commit.
+
+Total wave occupancy on Adreno 840 measured with full-screen draw and
+with CS:
+
+```
+   regs   before   after (FS)   FS measured   CS measured
+    13      216        192          192           216
+    17      168        144          144           168
+    22      120         96           96           120
+    33       72         48           48            72
+```
+
+The measurments were done through several different means:
+- Per-wave shader clock overlap;
+- SP `WAVE_CONTEXTS` / `WAVE_CONTEXT_CYCLES` perf counters.
+
+For Adreno 830:
+```
+   regs   before   after (FS)   FS measured   FS measured(WAVE_PAIR_MODE = 1)
+    10      216        192          192           216
+    13      168        144          144           168
+    17      120         96           96           120
+    25       72         48           48            72
+    49       24         24           24            24
+```
+
+If 4 FS waves cannot be scheduled together, the leftover registers
+are not lost: VS + FS together reach the full waves capacity.
+
+Compute is not limited this way.
+
+Tested on A840 and A830.
+
+Assisted-by: LLM
+Signed-off-by: Danylo Piliaiev <dpiliaiev@igalia.com>
+Part-of: <https://gitlab.freedesktop.org/mesa/mesa/-/merge_requests/47215>
+---
+ src/freedreno/common/freedreno_dev_info.h     |  6 +++++
+ src/freedreno/common/freedreno_devices.py     |  1 +
+ src/freedreno/ir3/ir3.c                       | 23 ++++++++++++++-----
+ src/freedreno/ir3/ir3.h                       |  1 +
+ src/freedreno/ir3/ir3_ra.c                    |  4 ++--
+ src/freedreno/registers/adreno/a6xx.xml       |  8 +++++--
+ src/freedreno/registers/adreno/a8xx_enums.xml |  9 ++++++++
+ ...g8_b8_r8_3plane_420_unorm_plane_0-a840.log |  4 ++--
+ ...3plane_420_unorm_plane_0_fragment-a750.log |  4 ++--
+ src/freedreno/vulkan/tu_shader.cc             |  3 +++
+ .../drivers/freedreno/a5xx/fd5_compute.c      |  2 +-
+ .../drivers/freedreno/a6xx/fd6_program.cc     |  3 +++
+ 12 files changed, 53 insertions(+), 15 deletions(-)
+
+diff --git a/src/freedreno/common/freedreno_dev_info.h b/src/freedreno/common/freedreno_dev_info.h
+index e1833a1f..626feb4c 100644
+--- a/src/freedreno/common/freedreno_dev_info.h
++++ b/src/freedreno/common/freedreno_dev_info.h
+@@ -601,6 +601,12 @@ struct fd_dev_info {
+        * face projection (NaN, the zero vector) may hang the GPU.
+        */
+       bool cube_coord_hang_quirk;
++
++      /* Whether SP_PS_CNTL_1.WAVE_PAIR_MODE can dispatch FS wave pairs two
++       * at a time (A8XX_WAVE_PAIR_ENABLE). The two pairs get registers
++       * together.
++       */
++      bool has_fs_wave_pair_mode;
+    } props;
+ 
+ #define FD_QUIRK(info, name) (info)->quirks.name
+diff --git a/src/freedreno/common/freedreno_devices.py b/src/freedreno/common/freedreno_devices.py
+index 0ff656b5..a23974ab 100644
+--- a/src/freedreno/common/freedreno_devices.py
++++ b/src/freedreno/common/freedreno_devices.py
+@@ -1434,6 +1434,7 @@ a8xx_base = GPUProps(
+         reg_size_vec4 = 96,
+         supports_double_threadsize = True,
+         has_dual_wave_dispatch = True,
++        has_fs_wave_pair_mode = True,
+         round_robin_errata = False,
+         max_texel_buffer_range_elements = (1 << 29) - 1,
+         max_storage_buffer_range_bytes = (1 << 31) - 1,
+diff --git a/src/freedreno/ir3/ir3.c b/src/freedreno/ir3/ir3.c
+index 4eb396c3..95a4658d 100644
+--- a/src/freedreno/ir3/ir3.c
++++ b/src/freedreno/ir3/ir3.c
+@@ -312,15 +312,26 @@ ir3_get_reg_independent_max_waves(struct ir3_shader_variant *v,
+ }
+ 
+ /* Get the maximum number of waves that could be launched limited by reg size.
++ * With A8XX_WAVE_PAIR_ENABLE FS waves get registers two pairs at a time,
++ * so FS can't use the space left over that is smaller than that, unless only
++ * one pair fits at all. Waves of other stages can, so it is not lost.
+  */
+ unsigned
+ ir3_get_reg_dependent_max_waves(const struct ir3_compiler *compiler,
+-                                unsigned reg_count, bool double_threadsize)
++                                mesa_shader_stage stage, unsigned reg_count,
++                                bool double_threadsize)
+ {
+-   return reg_count ? (compiler->reg_size_vec4 /
+-                       (reg_count * (double_threadsize ? 2 : 1)) *
+-                       compiler->info->wave_granularity)
+-                    : compiler->info->max_waves;
++   if (!reg_count)
++      return compiler->info->max_waves;
++
++   unsigned pairs = compiler->reg_size_vec4 /
++                    (reg_count * (double_threadsize ? 2 : 1));
++
++   if (stage == MESA_SHADER_FRAGMENT &&
++       compiler->info->props.has_fs_wave_pair_mode && pairs > 1)
++      pairs = ROUND_DOWN_TO(pairs, 2);
++
++   return pairs * compiler->info->wave_granularity;
+ }
+ 
+ /* Get the minimum number of registers a shader must declare, even if it doesn't
+@@ -630,7 +641,7 @@ ir3_collect_info(struct ir3_shader_variant *v)
+    unsigned reg_independent_max_waves =
+       ir3_get_reg_independent_max_waves(v, info->double_threadsize);
+    unsigned reg_dependent_max_waves = ir3_get_reg_dependent_max_waves(
+-      compiler, regs_count, info->double_threadsize);
++      compiler, v->type, regs_count, info->double_threadsize);
+    info->max_waves = MIN2(reg_independent_max_waves, reg_dependent_max_waves);
+    assert(info->max_waves <= v->compiler->info->max_waves);
+ 
+diff --git a/src/freedreno/ir3/ir3.h b/src/freedreno/ir3/ir3.h
+index e4f22b90..7ebf42fe 100644
+--- a/src/freedreno/ir3/ir3.h
++++ b/src/freedreno/ir3/ir3.h
+@@ -1083,6 +1083,7 @@ void ir3_collect_info(struct ir3_shader_variant *v);
+ void *ir3_alloc(struct ir3 *shader, int sz);
+ 
+ unsigned ir3_get_reg_dependent_max_waves(const struct ir3_compiler *compiler,
++                                         mesa_shader_stage stage,
+                                          unsigned reg_count,
+                                          bool double_threadsize);
+ 
+diff --git a/src/freedreno/ir3/ir3_ra.c b/src/freedreno/ir3/ir3_ra.c
+index 9b37ff80..463cd704 100644
+--- a/src/freedreno/ir3/ir3_ra.c
++++ b/src/freedreno/ir3/ir3_ra.c
+@@ -2555,13 +2555,13 @@ calc_target_full_pressure(struct ir3_shader_variant *v, unsigned pressure,
+    unsigned reg_independent_max_waves =
+       ir3_get_reg_independent_max_waves(v, double_threadsize);
+    unsigned reg_dependent_max_waves = ir3_get_reg_dependent_max_waves(
+-      v->compiler, reg_count, double_threadsize);
++      v->compiler, v->type, reg_count, double_threadsize);
+    unsigned target_waves =
+       MIN2(reg_independent_max_waves, reg_dependent_max_waves);
+ 
+    while (target <= limit / (2 * 4) &&
+           ir3_should_double_threadsize(v, target) == double_threadsize &&
+-          ir3_get_reg_dependent_max_waves(v->compiler, target,
++          ir3_get_reg_dependent_max_waves(v->compiler, v->type, target,
+                                           double_threadsize) >= target_waves)
+       target++;
+ 
+diff --git a/src/freedreno/registers/adreno/a6xx.xml b/src/freedreno/registers/adreno/a6xx.xml
+index f5079fc4..94620580 100644
+--- a/src/freedreno/registers/adreno/a6xx.xml
++++ b/src/freedreno/registers/adreno/a6xx.xml
+@@ -4663,12 +4663,16 @@ by a particular renderpass/blit.
+ 		<bitfield name="PRIMITIVE_FSR_ENABLE" pos="3" type="boolean"/>
+ 	</reg32>
+ 
+-	<reg32 offset="0xa9ae" name="SP_PS_CNTL_1" variants="A7XX-" usage="draw">
++	<bitset name="a7xx_sp_ps_cntl_1" inline="yes">
+ 		<bitfield name="SYSVAL_REGS_COUNT" low="0" high="7" type="uint"/>
+ 		<bitfield name="DEFER_WAVE_ALLOC_DIS" pos="8" type="boolean"/>
+ 		<bitfield name="EVICT_BUF_MODE" low="9" high="10"/>
+-		<bitfield name="WAVE_PAIR_MODE" low="11" high="12"/>
+ 		<bitfield name="NUM_TOTAL_VAR" low="13" high="20"/>
++	</bitset>
++
++	<reg32 offset="0xa9ae" name="SP_PS_CNTL_1" variants="A7XX" type="a7xx_sp_ps_cntl_1" usage="draw"/>
++	<reg32 offset="0xa9ae" name="SP_PS_CNTL_1" variants="A8XX-" type="a7xx_sp_ps_cntl_1" usage="draw">
++		<bitfield name="WAVE_PAIR_MODE" low="11" high="12" type="a8xx_wave_pair_mode"/>
+ 	</reg32>
+ 
+ 	<reg32 offset="0xb820" name="HLSQ_LOAD_STATE_GEOM_CMD"/>
+diff --git a/src/freedreno/registers/adreno/a8xx_enums.xml b/src/freedreno/registers/adreno/a8xx_enums.xml
+index c842db8c..38f10603 100644
+--- a/src/freedreno/registers/adreno/a8xx_enums.xml
++++ b/src/freedreno/registers/adreno/a8xx_enums.xml
+@@ -296,4 +296,13 @@ xsi:schemaLocation="https://gitlab.freedesktop.org/freedreno/ rules-fd.xsd">
+ 	<value name="A8XX_SWIZ_W" value="6"/>
+ </enum>
+ 
++<enum name="a8xx_wave_pair_mode">
++	<doc>
++		How FS wave pairs are dispatched. With A8XX_WAVE_PAIR_ENABLE
++		two wave pairs are dispatched and get registers together.
++	</doc>
++	<value name="A8XX_WAVE_PAIR_ENABLE" value="0"/>
++	<value name="A8XX_WAVE_PAIR_DISABLE" value="1"/>
++</enum>
++
+ </database>
+diff --git a/src/freedreno/tests/reference/dEQP-VK.ycbcr.plane_view.image_view.g8_b8_r8_3plane_420_unorm_plane_0-a840.log b/src/freedreno/tests/reference/dEQP-VK.ycbcr.plane_view.image_view.g8_b8_r8_3plane_420_unorm_plane_0-a840.log
+index 18b1352f..e1a1a797 100644
+--- a/src/freedreno/tests/reference/dEQP-VK.ycbcr.plane_view.image_view.g8_b8_r8_3plane_420_unorm_plane_0-a840.log
++++ b/src/freedreno/tests/reference/dEQP-VK.ycbcr.plane_view.image_view.g8_b8_r8_3plane_420_unorm_plane_0-a840.log
+@@ -473,7 +473,7 @@
+ 						RB_LB_PARAM_LIMIT: { PRIMALLOCTHRESHOLD = 7 }
+ 0000000100085e9c:					0000: 48886601 00000007
+ 					write SP_PS_CNTL_1 (a9ae)
+-						SP_PS_CNTL_1: { SYSVAL_REGS_COUNT = 0 | DEFER_WAVE_ALLOC_DIS | EVICT_BUF_MODE = 0x1 | WAVE_PAIR_MODE = 0 | NUM_TOTAL_VAR = 0 }
++						SP_PS_CNTL_1: { WAVE_PAIR_MODE = A8XX_WAVE_PAIR_ENABLE | SYSVAL_REGS_COUNT = 0 | DEFER_WAVE_ALLOC_DIS | EVICT_BUF_MODE = 0x1 | NUM_TOTAL_VAR = 0 }
+ 0000000100085ea4:					0000: 40a9ae01 00000300
+ 					write SP_PS_WAVE_CNTL (a9c6)
+ 						SP_PS_WAVE_CNTL: { VARYINGS }
+@@ -1167,7 +1167,7 @@
+  + 	00000000			SP_RENDER_CNTL: { 0 }
+  +?	00000000			SP_DITHER_CNTL: { DITHER_MODE_MRT0 = DITHER_DISABLE | DITHER_MODE_MRT1 = DITHER_DISABLE | DITHER_MODE_MRT2 = DITHER_DISABLE | DITHER_MODE_MRT3 = DITHER_DISABLE | DITHER_MODE_MRT4 = DITHER_DISABLE | DITHER_MODE_MRT5 = DITHER_DISABLE | DITHER_MODE_MRT6 = DITHER_DISABLE | DITHER_MODE_MRT7 = DITHER_DISABLE }
+  + 	00000000			SP_VRS_CONFIG: { 0 }
+-!+ 	00000300			SP_PS_CNTL_1: { SYSVAL_REGS_COUNT = 0 | DEFER_WAVE_ALLOC_DIS | EVICT_BUF_MODE = 0x1 | WAVE_PAIR_MODE = 0 | NUM_TOTAL_VAR = 0 }
++!+ 	00000300			SP_PS_CNTL_1: { WAVE_PAIR_MODE = A8XX_WAVE_PAIR_ENABLE | SYSVAL_REGS_COUNT = 0 | DEFER_WAVE_ALLOC_DIS | EVICT_BUF_MODE = 0x1 | NUM_TOTAL_VAR = 0 }
+ !+ 	00000002			SP_PS_WAVE_CNTL: { VARYINGS }
+ !+ 	00000007			SP_LB_PARAM_LIMIT: { PRIMALLOCTHRESHOLD = 7 }
+ !+ 	fcfcfcfc			SP_REG_PROG_ID_0: { FACEREGID = r63.x | SAMPLEID = r63.x | SAMPLEMASK = r63.x | CENTERRHW = r63.x }
+diff --git a/src/freedreno/tests/reference/dEQP-VK.ycbcr.plane_view.image_view.g8_b8_r8_3plane_420_unorm_plane_0_fragment-a750.log b/src/freedreno/tests/reference/dEQP-VK.ycbcr.plane_view.image_view.g8_b8_r8_3plane_420_unorm_plane_0_fragment-a750.log
+index 79d547de..93de693d 100644
+--- a/src/freedreno/tests/reference/dEQP-VK.ycbcr.plane_view.image_view.g8_b8_r8_3plane_420_unorm_plane_0_fragment-a750.log
++++ b/src/freedreno/tests/reference/dEQP-VK.ycbcr.plane_view.image_view.g8_b8_r8_3plane_420_unorm_plane_0_fragment-a750.log
+@@ -311,7 +311,7 @@
+ 						VPC_VS_SIV_CNTL_V2: { LAYERLOC = 255 | VIEWLOC = 255 | SHADINGRATELOC = 255 }
+ 0000004000002a38:					0000: 48931401 00ffffff
+ 					write SP_PS_CNTL_1 (a9ae)
+-						SP_PS_CNTL_1: { SYSVAL_REGS_COUNT = 0 | EVICT_BUF_MODE = 0x1 | WAVE_PAIR_MODE = 0 | NUM_TOTAL_VAR = 0 }
++						SP_PS_CNTL_1: { SYSVAL_REGS_COUNT = 0 | EVICT_BUF_MODE = 0x1 | NUM_TOTAL_VAR = 0 }
+ 0000004000002a40:					0000: 40a9ae01 00000200
+ 					write GRAS_LRZ_PS_SAMPLEFREQ_CNTL (8109)
+ 						GRAS_LRZ_PS_SAMPLEFREQ_CNTL: { 0 }
+@@ -1088,7 +1088,7 @@
+  + 	00000000			SP_PS_PVT_MEM_STACK_OFFSET: { OFFSET = 0 }
+  + 	00000000			SP_RENDER_CNTL: { 0 }
+  + 	00000000			SP_VRS_CONFIG: { 0 }
+-!+ 	00000200			SP_PS_CNTL_1: { SYSVAL_REGS_COUNT = 0 | EVICT_BUF_MODE = 0x1 | WAVE_PAIR_MODE = 0 | NUM_TOTAL_VAR = 0 }
++!+ 	00000200			SP_PS_CNTL_1: { SYSVAL_REGS_COUNT = 0 | EVICT_BUF_MODE = 0x1 | NUM_TOTAL_VAR = 0 }
+  + 	00000003			SP_PS_WAVE_CNTL: { THREADSIZE = THREAD128 | VARYINGS }
+ !+ 	00000007			SP_LB_PARAM_LIMIT: { PRIMALLOCTHRESHOLD = 7 }
+  + 	fcfcfcfc			SP_REG_PROG_ID_0: { FACEREGID = r63.x | SAMPLEID = r63.x | SAMPLEMASK = r63.x | CENTERRHW = r63.x }
+diff --git a/src/freedreno/vulkan/tu_shader.cc b/src/freedreno/vulkan/tu_shader.cc
+index 44a1fb04..02612dd0 100644
+--- a/src/freedreno/vulkan/tu_shader.cc
++++ b/src/freedreno/vulkan/tu_shader.cc
+@@ -2781,6 +2781,9 @@ tu6_emit_fs_inputs(struct tu_cs *cs, const struct ir3_shader_variant *fs)
+          .sysval_regs_count = sysval_regs,
+          .defer_wave_alloc_dis = true,
+          .evict_buf_mode = 1,
++         .wave_pair_mode = fs->compiler->info->props.has_fs_wave_pair_mode
++                              ? A8XX_WAVE_PAIR_ENABLE
++                              : A8XX_WAVE_PAIR_DISABLE,
+       ));
+    }
+ 
+diff --git a/src/gallium/drivers/freedreno/a5xx/fd5_compute.c b/src/gallium/drivers/freedreno/a5xx/fd5_compute.c
+index 646b1c8d..935eb71d 100644
+--- a/src/gallium/drivers/freedreno/a5xx/fd5_compute.c
++++ b/src/gallium/drivers/freedreno/a5xx/fd5_compute.c
+@@ -186,7 +186,7 @@ fd5_get_compute_state_info(struct pipe_context *pctx, void *cso, struct pipe_com
+ 
+    unsigned regs_count = v->info.max_reg + 1 + (v->info.max_half_reg + 2) / 2;
+    unsigned reg_max_waves = ir3_get_reg_dependent_max_waves(
+-      v->compiler, regs_count, v->info.double_threadsize);
++      v->compiler, MESA_SHADER_COMPUTE, regs_count, v->info.double_threadsize);
+ 
+    /* the waves are counted at the single size, a double wave pays in registers */
+    cinfo->max_threads = MIN2(cinfo->max_threads, reg_max_waves * threadsize_base);
+diff --git a/src/gallium/drivers/freedreno/a6xx/fd6_program.cc b/src/gallium/drivers/freedreno/a6xx/fd6_program.cc
+index a5961688..fcb34e77 100644
+--- a/src/gallium/drivers/freedreno/a6xx/fd6_program.cc
++++ b/src/gallium/drivers/freedreno/a6xx/fd6_program.cc
+@@ -1171,6 +1171,9 @@ emit_fs_inputs(fd_crb &crb, const struct program_builder *b)
+          .sysval_regs_count = sysval_regs,
+          .defer_wave_alloc_dis = true,
+          .evict_buf_mode = 1,
++         .wave_pair_mode = fs->compiler->info->props.has_fs_wave_pair_mode
++                              ? A8XX_WAVE_PAIR_ENABLE
++                              : A8XX_WAVE_PAIR_DISABLE,
+       ));
+    }
+ 
+-- 
+2.56.1.windows.2
+

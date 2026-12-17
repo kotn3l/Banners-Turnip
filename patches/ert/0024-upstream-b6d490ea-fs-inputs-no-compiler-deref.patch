@@ -1,0 +1,54 @@
+From 86b63dacd369bfffddaaeb695472f2b73312b73b Mon Sep 17 00:00:00 2001
+From: Birk Skyum <birk.skyum@pm.me>
+Date: Fri, 11 Dec 2026 02:51:12 +0100
+Subject: [PATCH 4/4] freedreno,tu: don't dereference fs->compiler in
+ emit_fs_inputs()
+
+Both fd6_program.cc emit_fs_inputs() and tu_shader.cc tu6_emit_fs_inputs()
+can be called with a zero-initialized dummy ir3_shader_variant (binning
+pass dummy_fs in freedreno, fs == NULL dummy_variant in tu6_emit_fs())
+whose compiler pointer is NULL. Reading fs->compiler->info crashes on
+a7xx/a8xx draws.
+
+Read props.has_fs_wave_pair_mode from b->ctx->screen->info and
+cs->device->physical_device->info instead, matching the rest of both
+functions.
+
+Fixes: 4a8bf17d034 ("freedreno,ir3: model dual wave pair dispatch of A8XX FS")
+Signed-off-by: Birk Skyum <birk.skyum@pm.me>
+Generated-by: LLM
+Part-of: <https://gitlab.freedesktop.org/mesa/mesa/-/merge_requests/47332>
+---
+ src/freedreno/vulkan/tu_shader.cc                 | 2 +-
+ src/gallium/drivers/freedreno/a6xx/fd6_program.cc | 2 +-
+ 2 files changed, 2 insertions(+), 2 deletions(-)
+
+diff --git a/src/freedreno/vulkan/tu_shader.cc b/src/freedreno/vulkan/tu_shader.cc
+index 02612dd0..32637592 100644
+--- a/src/freedreno/vulkan/tu_shader.cc
++++ b/src/freedreno/vulkan/tu_shader.cc
+@@ -2781,7 +2781,7 @@ tu6_emit_fs_inputs(struct tu_cs *cs, const struct ir3_shader_variant *fs)
+          .sysval_regs_count = sysval_regs,
+          .defer_wave_alloc_dis = true,
+          .evict_buf_mode = 1,
+-         .wave_pair_mode = fs->compiler->info->props.has_fs_wave_pair_mode
++         .wave_pair_mode = cs->device->physical_device->info->props.has_fs_wave_pair_mode
+                               ? A8XX_WAVE_PAIR_ENABLE
+                               : A8XX_WAVE_PAIR_DISABLE,
+       ));
+diff --git a/src/gallium/drivers/freedreno/a6xx/fd6_program.cc b/src/gallium/drivers/freedreno/a6xx/fd6_program.cc
+index fcb34e77..3434f9e1 100644
+--- a/src/gallium/drivers/freedreno/a6xx/fd6_program.cc
++++ b/src/gallium/drivers/freedreno/a6xx/fd6_program.cc
+@@ -1171,7 +1171,7 @@ emit_fs_inputs(fd_crb &crb, const struct program_builder *b)
+          .sysval_regs_count = sysval_regs,
+          .defer_wave_alloc_dis = true,
+          .evict_buf_mode = 1,
+-         .wave_pair_mode = fs->compiler->info->props.has_fs_wave_pair_mode
++         .wave_pair_mode = b->ctx->screen->info->props.has_fs_wave_pair_mode
+                               ? A8XX_WAVE_PAIR_ENABLE
+                               : A8XX_WAVE_PAIR_DISABLE,
+       ));
+-- 
+2.56.1.windows.2
+
