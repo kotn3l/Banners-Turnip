@@ -1,0 +1,64 @@
+From dc248ade7ba21e933d4c40bd33d7f17eff49a066 Mon Sep 17 00:00:00 2001
+From: kotn3l <kotn3l@gmail.com>
+Date: Fri, 18 Dec 2026 00:38:06 +0100
+Subject: [PATCH 1/2] tu: TU_DEBUG=sysmem records no tile layout or GMEM loads
+
+With every render pass forced to sysmem, mark tiling impossible (as for
+attachments that do not fit in GMEM) and skip the GMEM loads at subpass
+begin when tiling is impossible. The CP skipped those commands anyway;
+recording them cost ~0.3% of the game's CPU at 141 passes a frame.
+---
+ src/freedreno/vulkan/tu_cmd_buffer.cc |  6 ++++++
+ src/freedreno/vulkan/tu_util.cc       | 19 +++++++++++++++++++
+ 2 files changed, 25 insertions(+)
+
+diff --git a/src/freedreno/vulkan/tu_cmd_buffer.cc b/src/freedreno/vulkan/tu_cmd_buffer.cc
+index 17acc6c..1d841b7 100644
+--- a/src/freedreno/vulkan/tu_cmd_buffer.cc
++++ b/src/freedreno/vulkan/tu_cmd_buffer.cc
+@@ -6950,6 +6950,12 @@ tu_emit_subpass_begin_gmem(struct tu_cmd_buffer *cmd, struct tu_resolve_group *r
+    if (subpass->custom_resolve)
+       return;
+ 
++   /* Without a tile layout the pass is never rendered in GMEM: the loads
++    * and clears below would sit in a block the CP always skips.
++    */
++   if (!cmd->state.tiling->possible)
++      return;
++
+    /* If we might choose to bin, then put the loads under a check for geometry
+     * having been binned to this tile.  If we don't choose to bin in the end,
+     * then we will have manually set those registers to say geometry is present.
+diff --git a/src/freedreno/vulkan/tu_util.cc b/src/freedreno/vulkan/tu_util.cc
+index d539158..b679a28 100644
+--- a/src/freedreno/vulkan/tu_util.cc
++++ b/src/freedreno/vulkan/tu_util.cc
+@@ -520,6 +520,25 @@ tu_framebuffer_init_tiling_config(struct tu_framebuffer *fb,
+                                   const struct tu_device *device,
+                                   const struct tu_render_pass *pass)
+ {
++   /* TU_DEBUG=sysmem renders every pass to system memory, so no tile layout
++    * is ever used. Record tiling as impossible, as for attachments that do
++    * not fit in GMEM: the layout search, the GMEM loads and the GMEM stores
++    * of each render pass are then not recorded (the CP skipped them anyway).
++    */
++   if (TU_DEBUG(SYSMEM)) {
++      for (unsigned i = 0; i < ARRAY_SIZE(fb->tiling); i++) {
++         fb->tiling[i] = (struct tu_tiling_config) {
++            .tile0 = (VkExtent2D) { ~0, ~0 },
++            .possible = false,
++            .vsc = {
++               .tile_count = (VkExtent2D) { .width = 1, .height = 1 },
++            },
++         };
++      }
++      fb->initd_divisor = TU_GMEM_LAYOUT_DIVISOR_MAX;
++      return;
++   }
++
+    for (int gmem_layout = 0; gmem_layout < TU_GMEM_LAYOUT_COUNT; gmem_layout++) {
+       struct tu_tiling_config *tiling = &fb->tiling[gmem_layout];
+       tu_tiling_config_update_tile_layout(fb, device, pass,
+-- 
+2.56.1.windows.2
+

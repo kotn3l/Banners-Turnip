@@ -1,0 +1,105 @@
+From 2da3497667bcfb979af56f7383efcf262920e7b9 Mon Sep 17 00:00:00 2001
+From: kotn3l <kotn3l@gmail.com>
+Date: Fri, 18 Dec 2026 00:38:39 +0100
+Subject: [PATCH 2/2] tu: push descriptor sets of UBOs copy only the descriptor
+ words
+
+A UBO descriptor is 2 dwords padded to 16. Push sets whose bindings are
+all uniform buffers copy those 2 dwords per descriptor instead of the
+whole set (2 KiB for 32 UBOs, on every push).
+---
+ src/freedreno/vulkan/tu_cmd_buffer.cc     | 24 +++++++++++++++++++++--
+ src/freedreno/vulkan/tu_descriptor_set.cc |  4 ++++
+ src/freedreno/vulkan/tu_descriptor_set.h  |  5 +++++
+ 3 files changed, 31 insertions(+), 2 deletions(-)
+
+diff --git a/src/freedreno/vulkan/tu_cmd_buffer.cc b/src/freedreno/vulkan/tu_cmd_buffer.cc
+index 1d841b7..cb4bc31 100644
+--- a/src/freedreno/vulkan/tu_cmd_buffer.cc
++++ b/src/freedreno/vulkan/tu_cmd_buffer.cc
+@@ -5308,6 +5308,26 @@ tu_push_descriptor_set_update_layout(struct tu_device *device,
+    return VK_SUCCESS;
+ }
+ 
++/* Copy a push set's host copy to its command-stream copy. A UBO descriptor
++ * is its first 2 dwords (address, size); the rest of its
++ * FDL6_TEX_CONST_DWORDS is padding the hardware never reads, so sets of
++ * UBOs copy only those (a set of 32 UBOs is 2 KiB per push).
++ */
++static void
++tu_copy_push_set(void *map, const uint32_t *src,
++                 const struct tu_descriptor_set_layout *layout)
++{
++   if (!layout->ubo_only) {
++      memcpy(map, src, layout->size);
++      return;
++   }
++   uint32_t *dst = static_cast<uint32_t *>(map);
++   for (uint32_t i = 0; i < layout->size / (4 * FDL6_TEX_CONST_DWORDS); i++) {
++      dst[i * FDL6_TEX_CONST_DWORDS] = src[i * FDL6_TEX_CONST_DWORDS];
++      dst[i * FDL6_TEX_CONST_DWORDS + 1] = src[i * FDL6_TEX_CONST_DWORDS + 1];
++   }
++}
++
+ template <chip CHIP>
+ static void
+ tu_push_descriptor_set(struct tu_cmd_buffer *cmd,
+@@ -5339,7 +5359,7 @@ tu_push_descriptor_set(struct tu_cmd_buffer *cmd,
+                                    info->descriptorWriteCount,
+                                    info->pDescriptorWrites, 0, NULL);
+ 
+-   memcpy(set_mem.map, set->mapped_ptr, layout->size);
++   tu_copy_push_set(set_mem.map, set->mapped_ptr, layout);
+    set->va = set_mem.iova;
+ 
+    const VkDescriptorSet desc_set[] = { tu_descriptor_set_to_handle(set) };
+@@ -5406,7 +5426,7 @@ tu_CmdPushDescriptorSetWithTemplate2KHR(
+       pPushDescriptorSetWithTemplateInfo->descriptorUpdateTemplate,
+       pPushDescriptorSetWithTemplateInfo->pData);
+ 
+-   memcpy(set_mem.map, set->mapped_ptr, layout->size);
++   tu_copy_push_set(set_mem.map, set->mapped_ptr, layout);
+    set->va = set_mem.iova;
+ 
+    const VkDescriptorSet desc_set[] = { tu_descriptor_set_to_handle(set) };
+diff --git a/src/freedreno/vulkan/tu_descriptor_set.cc b/src/freedreno/vulkan/tu_descriptor_set.cc
+index 83aceee..1fa15ee 100644
+--- a/src/freedreno/vulkan/tu_descriptor_set.cc
++++ b/src/freedreno/vulkan/tu_descriptor_set.cc
+@@ -207,6 +207,7 @@ tu_CreateDescriptorSetLayout(
+    set_layout->shader_stages = 0;
+    set_layout->has_immutable_samplers = false;
+    set_layout->has_inline_uniforms = false;
++   set_layout->ubo_only = true;
+    set_layout->size = 0;
+ 
+    uint32_t dynamic_offset_size = 0;
+@@ -288,6 +289,9 @@ tu_CreateDescriptorSetLayout(
+       if (binding->descriptorType == VK_DESCRIPTOR_TYPE_INLINE_UNIFORM_BLOCK)
+          set_layout->has_inline_uniforms = true;
+ 
++      if (binding->descriptorType != VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER)
++         set_layout->ubo_only = false;
++
+       if (binding_flags & VK_DESCRIPTOR_BINDING_VARIABLE_DESCRIPTOR_COUNT_BIT) {
+          assert(!binding->pImmutableSamplers); /* Terribly ill defined  how
+                                                   many samplers are valid */
+diff --git a/src/freedreno/vulkan/tu_descriptor_set.h b/src/freedreno/vulkan/tu_descriptor_set.h
+index c1d8794..c116d23 100644
+--- a/src/freedreno/vulkan/tu_descriptor_set.h
++++ b/src/freedreno/vulkan/tu_descriptor_set.h
+@@ -91,6 +91,11 @@ struct tu_descriptor_set_layout
+    bool has_variable_descriptors;
+    bool has_inline_uniforms;
+ 
++   /* Every binding is a uniform buffer: each descriptor is 2 dwords of
++    * address and size, padded to FDL6_TEX_CONST_DWORDS.
++    */
++   bool ubo_only;
++
+    struct tu_bo *embedded_samplers;
+ 
+    /* Bindings in this descriptor set */
+-- 
+2.56.1.windows.2
+
