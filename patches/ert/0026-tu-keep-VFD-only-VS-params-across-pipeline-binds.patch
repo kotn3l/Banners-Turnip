@@ -1,0 +1,70 @@
+From 3f520efc6cc3b9907b1994570fc67135758f5a7d Mon Sep 17 00:00:00 2001
+From: kotn3l <kotn3l@gmail.com>
+Date: Sat, 19 Dec 2026 18:34:56 +0100
+Subject: [PATCH] tu: keep VFD-only VS params across pipeline binds
+
+A VS without driver params gets only VFD_INDEX_OFFSET and
+VFD_INSTANCE_START_OFFSET from its params draw state. Binding a pipeline
+marks the params dirty, so nearly every draw built a new sub-stream for
+the same two registers. Keep the bound draw state while the values are
+unchanged and the last params were VFD-only as well.
+---
+ src/freedreno/vulkan/tu_cmd_buffer.cc | 19 +++++++++++++++++++
+ src/freedreno/vulkan/tu_cmd_buffer.h  |  4 ++++
+ 2 files changed, 23 insertions(+)
+
+diff --git a/src/freedreno/vulkan/tu_cmd_buffer.cc b/src/freedreno/vulkan/tu_cmd_buffer.cc
+index 9d5e5aee..e06e5bce 100644
+--- a/src/freedreno/vulkan/tu_cmd_buffer.cc
++++ b/src/freedreno/vulkan/tu_cmd_buffer.cc
+@@ -9329,6 +9329,24 @@ tu6_emit_vs_params(struct tu_cmd_buffer *cmd,
+    const uint32_t view_index = sw_multiview ? cmd->state.sw_view_index : 0;
+    const unsigned num_vec4 = (sw_multiview || lower_draw_id) ? 2 : 1;
+ 
++   /* A VS without driver params takes only the VFD registers, which neither a
++    * program change nor a const invalidation touches: while they are the
++    * same, the draw state that holds them (re-sent with the others when they
++    * are) stays valid. Binding a pipeline marks the params dirty, so without
++    * this nearly every draw built them again.
++    */
++   if (offset == 0 && !indirect &&
++       cmd->state.last_vs_params.vfd_only &&
++       !cmd->state.last_vs_params.empty &&
++       !cmd->state.last_vs_params.indirect &&
++       vertex_offset == cmd->state.last_vs_params.vertex_offset &&
++       first_instance == cmd->state.last_vs_params.first_instance &&
++       sw_multiview == cmd->state.last_vs_params.sw_multiview &&
++       view_index == cmd->state.last_vs_params.view_index &&
++       draw_id_offset == cmd->state.last_vs_params.draw_id_offset) {
++      return;
++   }
++
+    /* Beside re-emitting params when they are changed, we should re-emit
+     * them after constants are invalidated via SP_UPDATE_CNTL or after we
+     * emit an empty vs params.
+@@ -9414,6 +9432,7 @@ tu6_emit_vs_params(struct tu_cmd_buffer *cmd,
+    cmd->state.last_vs_params.sw_multiview = sw_multiview;
+    cmd->state.last_vs_params.indirect = indirect;
+    cmd->state.last_vs_params.empty = false;
++   cmd->state.last_vs_params.vfd_only = offset == 0;
+ 
+    struct tu_cs_entry entry = tu_cs_end_sub_stream(&cmd->sub_cs, &cs);
+    cmd->state.vs_params = (struct tu_draw_state) {entry.bo->iova + entry.offset, entry.size / 4};
+diff --git a/src/freedreno/vulkan/tu_cmd_buffer.h b/src/freedreno/vulkan/tu_cmd_buffer.h
+index e2795a1b..9d69daea 100644
+--- a/src/freedreno/vulkan/tu_cmd_buffer.h
++++ b/src/freedreno/vulkan/tu_cmd_buffer.h
+@@ -303,6 +303,10 @@ struct tu_vs_params {
+    bool sw_multiview;
+    bool indirect;
+    bool empty;
++   /* The last emitted params loaded no driver params (the VS had none): the
++    * draw state holds only the VFD registers.
++    */
++   bool vfd_only;
+ };
+ 
+ struct tu_tess_params {
+-- 
+2.56.1.windows.2
+
