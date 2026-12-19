@@ -1,0 +1,38 @@
+From 4d68a3ba2a324ec6e04a34f454c53fe083c0fa7b Mon Sep 17 00:00:00 2001
+From: kotn3l <kotn3l@gmail.com>
+Date: Sat, 19 Dec 2026 14:44:56 +0100
+Subject: [PATCH] tu: command streams in cached coherent memory
+
+The CPU writes every packet into command stream BOs. Write-combined
+stores drain slowly enough to back up the store buffer, and the replay
+thread's hot Turnip spots sit on ordinary stores after packet writes.
+Use cached IO-coherent memory where KGSL offers it; the CP snoops it, so
+no cache maintenance is needed.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/freedreno/vulkan/tu_cs.cc | 7 ++++++-
+ 1 file changed, 6 insertions(+), 1 deletion(-)
+
+diff --git a/src/freedreno/vulkan/tu_cs.cc b/src/freedreno/vulkan/tu_cs.cc
+index 3a8374ac..99561890 100644
+--- a/src/freedreno/vulkan/tu_cs.cc
++++ b/src/freedreno/vulkan/tu_cs.cc
+@@ -185,8 +185,13 @@ tu_cs_add_bo(struct tu_cs *cs, uint32_t size)
+ 
+    struct tu_bo *new_bo;
+ 
++   /* Cached and IO-coherent where KGSL offers it: the CPU writes every
++    * packet here, and write-combined stores drain slowly enough to back up
++    * the store buffer behind them. The CP snoops coherent memory, so no
++    * cache maintenance is needed.
++    */
+    VkResult result =
+-      tu_bo_init_new(cs->device, NULL, &new_bo, size * sizeof(uint32_t),
++      tu_bo_init_new_cached(cs->device, NULL, &new_bo, size * sizeof(uint32_t),
+                      static_cast<enum tu_bo_alloc_flags>(COND(!cs->writeable,
+                                                    TU_BO_ALLOC_GPU_READ_ONLY) |
+                                               TU_BO_ALLOC_ALLOW_DUMP |
+-- 
+2.56.1.windows.2
+
