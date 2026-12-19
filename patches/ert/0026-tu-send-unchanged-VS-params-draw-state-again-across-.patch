@@ -1,0 +1,89 @@
+From fcfca9dbc41107ea551884ee5e7e424ff03b8eb2 Mon Sep 17 00:00:00 2001
+From: kotn3l <kotn3l@gmail.com>
+Date: Sat, 19 Dec 2026 18:34:56 +0100
+Subject: [PATCH] tu: send unchanged VS params draw state again across pipeline
+ binds
+
+Binding a pipeline marks the VS params dirty, so nearly every draw built
+a new params copy and draw state, though most draws have the same values
+(draw id, vertex offset, first instance, view) at the same driver params
+offset and UBO as the last. The last draw state is then what a new one
+would hold, and its params copy lives as long as the command buffer: mark
+it dirty so it is sent again (reloading the consts after the program's
+SP_UPDATE_CNTL, as a new one would) and skip building it.
+---
+ src/freedreno/vulkan/tu_cmd_buffer.cc | 32 +++++++++++++++++++++++++++
+ src/freedreno/vulkan/tu_cmd_buffer.h  |  7 ++++++
+ 2 files changed, 39 insertions(+)
+
+diff --git a/src/freedreno/vulkan/tu_cmd_buffer.cc b/src/freedreno/vulkan/tu_cmd_buffer.cc
+index 9d5e5aee..131fd3db 100644
+--- a/src/freedreno/vulkan/tu_cmd_buffer.cc
++++ b/src/freedreno/vulkan/tu_cmd_buffer.cc
+@@ -9329,6 +9329,34 @@ tu6_emit_vs_params(struct tu_cmd_buffer *cmd,
+    const uint32_t view_index = sw_multiview ? cmd->state.sw_view_index : 0;
+    const unsigned num_vec4 = (sw_multiview || lower_draw_id) ? 2 : 1;
+ 
++   /* Binding a pipeline marks the params dirty, so nearly every draw built
++    * them again, though most draws have the same values in the same place as
++    * the last. The last draw state is then what a new one would hold (its
++    * params copy lives as long as the command buffer): send it again, which
++    * loads the consts again after the program's SP_UPDATE_CNTL just as a new
++    * one would.
++    */
++   if (!indirect && cmd->state.last_vs_params.reusable &&
++       !cmd->state.last_vs_params.empty &&
++       !cmd->state.last_vs_params.indirect &&
++       offset == cmd->state.last_vs_params.offset &&
++       draw_id == cmd->state.last_vs_params.draw_id &&
++       vertex_offset == cmd->state.last_vs_params.vertex_offset &&
++       first_instance == cmd->state.last_vs_params.first_instance &&
++       sw_multiview == cmd->state.last_vs_params.sw_multiview &&
++       view_index == cmd->state.last_vs_params.view_index &&
++       draw_id_offset == cmd->state.last_vs_params.draw_id_offset) {
++      int32_t ubo_idx = -1;
++      uint32_t ubo_size_vec4 = 0;
++      if (offset && load_shader_consts_via_preamble)
++         tu6_get_driver_params_ubo_info(cmd, &ubo_idx, &ubo_size_vec4);
++      if (ubo_idx == cmd->state.last_vs_params.ubo_idx &&
++          ubo_size_vec4 == cmd->state.last_vs_params.ubo_size_vec4) {
++         cmd->state.dirty |= TU_CMD_DIRTY_VS_PARAMS;
++         return;
++      }
++   }
++
+    /* Beside re-emitting params when they are changed, we should re-emit
+     * them after constants are invalidated via SP_UPDATE_CNTL or after we
+     * emit an empty vs params.
+@@ -9414,6 +9442,10 @@ tu6_emit_vs_params(struct tu_cmd_buffer *cmd,
+    cmd->state.last_vs_params.sw_multiview = sw_multiview;
+    cmd->state.last_vs_params.indirect = indirect;
+    cmd->state.last_vs_params.empty = false;
++   cmd->state.last_vs_params.offset = offset;
++   cmd->state.last_vs_params.ubo_idx = driver_params_ubo_idx;
++   cmd->state.last_vs_params.ubo_size_vec4 = driver_params_size_vec4;
++   cmd->state.last_vs_params.reusable = true;
+ 
+    struct tu_cs_entry entry = tu_cs_end_sub_stream(&cmd->sub_cs, &cs);
+    cmd->state.vs_params = (struct tu_draw_state) {entry.bo->iova + entry.offset, entry.size / 4};
+diff --git a/src/freedreno/vulkan/tu_cmd_buffer.h b/src/freedreno/vulkan/tu_cmd_buffer.h
+index e2795a1b..388e40c7 100644
+--- a/src/freedreno/vulkan/tu_cmd_buffer.h
++++ b/src/freedreno/vulkan/tu_cmd_buffer.h
+@@ -303,6 +303,13 @@ struct tu_vs_params {
+    bool sw_multiview;
+    bool indirect;
+    bool empty;
++   /* What else the last emitted params' draw state was built for: the VS
++    * driver params offset and UBO, and whether it can be sent again as is.
++    */
++   uint32_t offset;
++   int32_t ubo_idx;
++   uint32_t ubo_size_vec4;
++   bool reusable;
+ };
+ 
+ struct tu_tess_params {
+-- 
+2.56.1.windows.2
+
