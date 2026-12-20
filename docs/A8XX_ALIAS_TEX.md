@@ -1,9 +1,11 @@
-# Adreno 840: alias.tex gives wrong texture reads (constant sources) and flicker (register sources)
+# Adreno 840: alias.tex from register sources makes part of a draw read every texture as 0
 
 **Status:** worked around in the ERT A8xx driver from build #9 (2026-12-11) on:
 [`patches/ert/0004-ir3-no-alias.tex-on-A8XX.patch`](../patches/ert/0004-ir3-no-alias.tex-on-A8XX.patch) turns
-`alias.tex` off on A8XX (`has_alias_tex = gen == 7`). The hardware rule that ir3 breaks is not known.
-Not reported upstream yet.
+`alias.tex` off on A8XX (`has_alias_tex = gen == 7`). Re-bisected on 2026-12-20 (builds #21 and #22): the
+failing source kind is **registers**, not constants as first concluded. Constant and immediate aliases are
+correct but bring no measurable GPU time, so alias.tex stays off. The hardware rule that ir3 breaks is not
+known. Not reported upstream yet.
 **Found:** 2026-12-11 on a Samsung Galaxy S26 Ultra (Snapdragon 8 Elite Gen 5, Adreno 840), Android 17, KGSL,
 running Elden Ring (Nintendo Switch 2 edition, natively translated to Vulkan by the ERT project).
 
@@ -11,21 +13,39 @@ running Elden Ring (Nintendo Switch 2 edition, natively translated to Vulkan by 
 
 `alias.tex` (ir3, a7xx and later) lets a texture instruction read its sources through a small alias table
 instead of from consecutive registers: `alias.tex.b32.N r40.x, c11.x` before a `sam` makes the sample read
-`c11.x` where it names `r40.x`. ir3 enables it for `gen >= 7`, so also on A8XX. On the Adreno 840 it is wrong in
-two ways, depending on where the aliased value comes from:
+`c11.x` where it names `r40.x`. ir3 enables it for `gen >= 7`, so also on A8XX. On the Adreno 840, aliases
+whose source is a register make part of a draw read every texture as 0. Aliases from constants and
+immediates are correct.
 
-| `alias.tex` sources left on | Result |
-| :--- | :--- |
-| all (Mesa default) | part of a draw reads every texture as 0 |
-| registers and immediates (no constants) | correct reads, but geometry flickers |
-| registers only | not tested: the experiment build crashed in the compiler (a bug in the experiment) |
-| immediates only | correct and steady |
-| none (`IR3_SHADER_DEBUG=noaliastex`) | correct and steady |
+2026-12-20, build #22 (`ERT_IR3_ALIAS_TEX`, a bitmask of the source kinds aliased; its value is part of the
+pipeline cache key, so every setting recompiles), one game restart each, at the ocean spot:
 
-So constant sources give wrong texture descriptors and register sources cause the flicker (by elimination:
-the only difference between the second and fourth rows). With no aliases everything is correct, and on
-2026-12-09 the saving (about 2.3% fewer instructions in the game's shaders) made no measurable difference
-in GPU time, so turning it off costs nothing we can see.
+| `alias.tex` sources aliased | Ocean | Flicker |
+| :--- | :--- | :--- |
+| consts the preamble doesn't write (1) | whole | none |
+| consts the preamble writes (2) | whole | none |
+| all consts (3) | whole | none |
+| consts and immediates (7) | whole | none |
+| registers only (8) | **cut off** | none |
+| none (0, what 0004 ships) | whole | none |
+
+The 2026-12-11 bisection (below) blamed constants and saw flicker with register aliases. Neither reproduced.
+That run predates the fix for a separate vertex corruption in ERT's runtime (the flicker) and was exposed to
+the pipeline-cache trap described below, so its source-kind results are superseded.
+
+**Cost of keeping it off.** Over the 1,372 shaders the game uses, consts and immediates aliased (7) against
+none (0), on the device:
+
+| Stage | Instructions | Without alias instructions | Shaders with more waves |
+| :--- | :--- | :--- | :--- |
+| Fragment (1,008) | +2.05% | -1.75% | 203 (2 fewer) |
+| Compute (24) | +2.66% | -0.12% | 4 |
+| Vertex (336) | +0.12% | | 3 |
+
+The aliases replace about 14,500 movs but add 20,000 alias instructions and 5,300 nops, and free 852 registers
+in total across the fragment shaders. GPU time per frame (median of 30 frames each, alternating restarts):
+Roundtable 26.27 / 25.55 ms with 7 against 26.02 ms with 0; an outdoor DLC scene 25.85 ms with 7 against
+25.44 ms with 0. No measurable gain, so 0004 stays as it is.
 
 ## Symptom
 
@@ -67,8 +87,9 @@ sam.s2en.uniform.base0 (f32)(xyzw)r8.x, r23.w, r40.x
 | `IR3_SHADER_DEBUG=noaliastex` | **gone** (the preamble still runs) |
 | `IR3_SHADER_DEBUG=noaliasrt` | still there: the preamble's `alias.rt` is not involved |
 
-4. **Source kinds:** an experiment build (`ERT_IR3_ALIAS_SKIP`, a bitmask of source kinds not to alias) gave the
-   table in the summary.
+4. **Source kinds, 2026-12-11 (superseded):** an experiment build (`ERT_IR3_ALIAS_SKIP`, a bitmask of source
+   kinds not to alias): no constant aliases gave a whole ocean with flickering geometry, immediates only a
+   whole, steady one. The 2026-12-20 re-bisection in the summary replaces this.
 
 ## What was checked and holds
 
@@ -88,15 +109,11 @@ across runs then reuses the previous run's binaries. Move the cache aside before
 
 ## Open questions and next steps
 
-1. **Constant sources: only preamble-written consts, or all?** An experiment that aliases only consts outside the
-   preamble's range (driver-uploaded uniforms and immediates) would tell. If only preamble consts fail, the
-   likely rule is a missing wait between the preamble's `stc` writes and `alias.tex` reads in other waves, and
-   ir3 could keep aliasing the rest.
-2. **Register sources: confirm directly.** Fix the experiment's "registers only" mode (it crashed the compiler)
-   and check the flicker. Candidate causes: the `(last)` register-release flags that `track_last` sets before
-   aliases are inserted, or A8XX's paired fragment-wave dispatch (`has_dual_wave_dispatch`).
-3. **Immediates:** fine at the one place tested; keeping them on A8XX would need a broader check.
-4. **Which instructions:** every failing case seen is `sam.s2en.uniform` with the descriptor pair aliased; check
-   whether coordinate-only aliases or other texture opcodes also fail.
-5. **The Qualcomm driver:** see whether it ever emits `alias.tex` on A8XX, and with which sources.
-6. **Upstream:** report to Mesa's freedreno developers (Igalia wrote the alias pass), with this page.
+1. **Why register sources fail.** Candidates: the `(last)` register-release flags that `track_last` sets before
+   aliases are inserted, or A8XX's paired fragment-wave dispatch (`has_dual_wave_dispatch`). Compare the ocean
+   shader's dump with register aliases on and off.
+2. **A filter trap:** an alias filter that rejects a mov/collect must not then alias its vector result whole
+   (one alias for a multi-component source). Build #21 did, and `ir3_legalize` (`mark_helpers`) read past the
+   instruction's sources and crashed.
+3. **The Qualcomm driver:** see whether it ever emits `alias.tex` on A8XX, and with which sources.
+4. **Upstream:** report to Mesa's freedreno developers (Igalia wrote the alias pass), with this page.
