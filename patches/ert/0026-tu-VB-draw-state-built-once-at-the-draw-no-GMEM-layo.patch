@@ -1,0 +1,127 @@
+From 06d52cfa0a508706b5c36c9bf9cda5adbe66c439 Mon Sep 17 00:00:00 2001
+From: kotn3l <kotn3l@gmail.com>
+Date: Mon, 21 Dec 2026 16:34:44 +0100
+Subject: [PATCH] tu: VB draw state built once at the draw; no GMEM layouts
+ under TU_DEBUG=sysmem
+
+---
+ src/freedreno/vulkan/tu_cmd_buffer.cc | 28 +++++++++++++++++++++------
+ src/freedreno/vulkan/tu_cmd_buffer.h  |  4 ++++
+ src/freedreno/vulkan/tu_pass.cc       | 13 +++++++++++++
+ 3 files changed, 39 insertions(+), 6 deletions(-)
+
+diff --git a/src/freedreno/vulkan/tu_cmd_buffer.cc b/src/freedreno/vulkan/tu_cmd_buffer.cc
+index 9d5e5aee..af790434 100644
+--- a/src/freedreno/vulkan/tu_cmd_buffer.cc
++++ b/src/freedreno/vulkan/tu_cmd_buffer.cc
+@@ -4557,6 +4557,7 @@ tu_reset_cmd_buffer(struct vk_command_buffer *vk_cmd_buffer,
+       u_trace_begin_iterator(&cmd_buffer->rp_trace);
+ 
+    cmd_buffer->state.max_vbs_bound = 0;
++   cmd_buffer->state.vb_stale = false;
+ 
+    cmd_buffer->vsc_initialized = false;
+    cmd_buffer->prev_fsr_is_null = false;
+@@ -4809,7 +4810,6 @@ tu_CmdBindVertexBuffers2(VkCommandBuffer commandBuffer,
+                          const VkDeviceSize *pStrides)
+ {
+    VK_FROM_HANDLE(tu_cmd_buffer, cmd, commandBuffer);
+-   struct tu_cs cs;
+ 
+    cmd->state.max_vbs_bound = MAX2(
+       cmd->state.max_vbs_bound, firstBinding + bindingCount);
+@@ -4819,10 +4819,9 @@ tu_CmdBindVertexBuffers2(VkCommandBuffer commandBuffer,
+                                         pStrides);
+    }
+ 
+-   cmd->state.vertex_buffers.size = 4 * cmd->state.max_vbs_bound;
+-   cmd->state.vertex_buffers.iova =
+-      tu_cs_draw_state(&cmd->sub_cs, &cs, cmd->state.vertex_buffers.size).iova;
+-
++   /* ERT: the VB draw state (every binding up to max_vbs_bound) is built
++    * once at the next draw, not on every bind call.
++    */
+    for (uint32_t i = 0; i < bindingCount; i++) {
+       if (pBuffers[i] == VK_NULL_HANDLE) {
+          cmd->state.vb[firstBinding + i].base = 0;
+@@ -4835,13 +4834,27 @@ tu_CmdBindVertexBuffers2(VkCommandBuffer commandBuffer,
+       }
+    }
+ 
++   cmd->state.vb_stale = true;
++   cmd->state.dirty |= TU_CMD_DIRTY_VERTEX_BUFFERS;
++}
++
++/* ERT: build the VB draw state from vb[] after binds (see above). */
++static void
++tu_emit_vertex_buffers(struct tu_cmd_buffer *cmd)
++{
++   struct tu_cs cs;
++
++   cmd->state.vertex_buffers.size = 4 * cmd->state.max_vbs_bound;
++   cmd->state.vertex_buffers.iova =
++      tu_cs_draw_state(&cmd->sub_cs, &cs, cmd->state.vertex_buffers.size).iova;
++
+    for (uint32_t i = 0; i < cmd->state.max_vbs_bound; i++) {
+       tu_cs_emit_regs(&cs,
+                       A6XX_VFD_VERTEX_BUFFER_BASE(i, .qword = cmd->state.vb[i].base),
+                       A6XX_VFD_VERTEX_BUFFER_SIZE(i, cmd->state.vb[i].size));
+    }
+ 
+-   cmd->state.dirty |= TU_CMD_DIRTY_VERTEX_BUFFERS;
++   cmd->state.vb_stale = false;
+ }
+ 
+ template <chip CHIP>
+@@ -8859,6 +8872,9 @@ tu6_draw_common(struct tu_cmd_buffer *cmd,
+       const_cast<char *>(program->stage_blake3[MESA_SHADER_GEOMETRY]),
+       const_cast<char *>(program->stage_blake3[MESA_SHADER_FRAGMENT]));
+ 
++   if (cmd->state.vb_stale)
++      tu_emit_vertex_buffers(cmd);
++
+    /* Emit state first, because it's needed for bandwidth calculations */
+    uint32_t dynamic_draw_state_dirty = 0;
+    if (!BITSET_IS_EMPTY(cmd->vk.dynamic_graphics_state.dirty) ||
+diff --git a/src/freedreno/vulkan/tu_cmd_buffer.h b/src/freedreno/vulkan/tu_cmd_buffer.h
+index e2795a1b..e835bae2 100644
+--- a/src/freedreno/vulkan/tu_cmd_buffer.h
++++ b/src/freedreno/vulkan/tu_cmd_buffer.h
+@@ -518,6 +518,10 @@ struct tu_cmd_state
+    } vb[MAX_VBS];
+ 
+    uint32_t max_vbs_bound;
++   /* ERT: vb[] changed since the VB draw state was last built; it is built
++    * once at the next draw (tu_emit_vertex_buffers).
++    */
++   bool vb_stale;
+ 
+    bool has_fdm;
+    /* See tu_pipeline::per_view_viewport */
+diff --git a/src/freedreno/vulkan/tu_pass.cc b/src/freedreno/vulkan/tu_pass.cc
+index 613ccf51..8a4f2b88 100644
+--- a/src/freedreno/vulkan/tu_pass.cc
++++ b/src/freedreno/vulkan/tu_pass.cc
+@@ -773,6 +773,19 @@ tu_render_pass_gmem_config(struct tu_render_pass *pass,
+    if (pass->attachment_count == 0)
+       return;
+ 
++   /* ERT: with TU_DEBUG=sysmem no pass renders through GMEM: every layout
++    * is "impossible" (gmem_pixels 0, as for attachments that don't fit),
++    * which also lets the tiling config skip its tile search, instead of
++    * laying out every attachment for each layout.
++    */
++   if (TU_DEBUG(SYSMEM)) {
++      pass->tile_align_w = phys_dev->info->tile_align_w;
++      pass->min_cpp = 4;
++      for (int i = 0; i < ARRAY_SIZE(pass->gmem_pixels); i++)
++         pass->gmem_pixels[i] = 0;
++      return;
++   }
++
+    bool custom_resolve_depth_stencil = false;
+    for (uint32_t i = 0; i < pass->subpass_count; i++) {
+       const struct tu_subpass *subpass = &pass->subpasses[i];
+-- 
+2.56.1.windows.2
+
