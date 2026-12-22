@@ -1,0 +1,251 @@
+From ec120afcd4bc2362c288cad89e8dedaba27844f3 Mon Sep 17 00:00:00 2001
+From: kotn3l <kotn3l@gmail.com>
+Date: Tue, 22 Dec 2026 23:41:43 +0100
+Subject: [PATCH] ir3: whole pixel positions, masked shifts and packed halves
+ in fewer instructions
+
+int(gl_FragCoord.xy) was converted to float, scaled by 1/16 and converted
+back; the hardware's value only needs a shift by 4. Only where the float
+isn't needed as well.
+
+(x & mask) >> s and (x & mask) << s become one shrm/shlm where the shifted
+mask is small enough to be an immediate. Not in the preamble, where it
+would only shuffle the main shader's registers.
+
+Bits of a widened 16-bit value that are converted to float stay in 16 bits.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ src/freedreno/ir3/ir3_compiler_nir.c       | 65 ++++++++++++++++++++++
+ src/freedreno/ir3/ir3_context.c            |  3 +
+ src/freedreno/ir3/ir3_context.h            |  2 +
+ src/freedreno/ir3/ir3_nir.h                | 51 +++++++++++++++++
+ src/freedreno/ir3/ir3_nir_triop_bitwise.py | 22 ++++++++
+ 5 files changed, 143 insertions(+)
+
+diff --git a/src/freedreno/ir3/ir3_compiler_nir.c b/src/freedreno/ir3/ir3_compiler_nir.c
+index c07f0f70..7abece11 100644
+--- a/src/freedreno/ir3/ir3_compiler_nir.c
++++ b/src/freedreno/ir3/ir3_compiler_nir.c
+@@ -566,6 +566,64 @@ is_unique_use(nir_src *src)
+    return true;
+ }
+ 
++/* Is this component of gl_FragCoord only ever turned into an integer? If the
++ * float is needed as well, there is nothing to save.
++ */
++static bool
++only_used_as_int(nir_def *def, unsigned comp)
++{
++   nir_foreach_use_including_if (use, def) {
++      if (nir_src_is_if(use) ||
++          nir_src_use_instr(use)->type != nir_instr_type_alu)
++         return false;
++
++      nir_alu_src *asrc = container_of(use, nir_alu_src, src);
++      nir_alu_instr *alu = nir_instr_as_alu(nir_src_use_instr(use));
++      for (unsigned i = 0; i < alu->def.num_components; i++) {
++         if (asrc->swizzle[i] != comp)
++            continue;
++         if (alu->op == nir_op_f2i32 || alu->op == nir_op_f2u32)
++            continue;
++         if ((alu->op == nir_op_ftrunc || alu->op == nir_op_ffloor) &&
++             only_used_as_int(&alu->def, i))
++            continue;
++         return false;
++      }
++   }
++   return true;
++}
++
++/* int(gl_FragCoord.xy): the coordinate is an unsigned fixed point number with
++ * 4 fractional bits, so its whole part is a shift away.
++ */
++static bool
++emit_pixel_coord(struct ir3_context *ctx, nir_alu_instr *alu,
++                 struct ir3_instruction_rpt *dst)
++{
++   if (alu->op != nir_op_f2i32 && alu->op != nir_op_f2u32)
++      return false;
++
++   unsigned n = alu->def.num_components;
++   struct ir3_instruction_rpt src;
++   for (unsigned i = 0; i < n; i++) {
++      nir_scalar s = nir_scalar_chase_alu_src(nir_get_scalar(&alu->def, i), 0);
++      while (nir_scalar_is_alu(s) && (nir_scalar_alu_op(s) == nir_op_ftrunc ||
++                                      nir_scalar_alu_op(s) == nir_op_ffloor))
++         s = nir_scalar_chase_alu_src(s, 0);
++      if (!nir_scalar_is_intrinsic(s) || s.comp > 1 ||
++          (nir_scalar_intrinsic_op(s) != nir_intrinsic_load_frag_coord &&
++           nir_scalar_intrinsic_op(s) != nir_intrinsic_load_frag_coord_unscaled_ir3))
++         return false;
++      if (!only_used_as_int(s.def, s.comp))
++         return false;
++      src.rpts[i] = ctx->frag_coord_fixed[s.comp];
++   }
++
++   *dst = ir3_SHR_B_rpt(&ctx->build, n, src, 0,
++                        create_immed_rpt(&ctx->build, n, 4), 0);
++   return true;
++}
++
+ static void
+ emit_alu(struct ir3_context *ctx, nir_alu_instr *alu)
+ {
+@@ -626,6 +684,12 @@ emit_alu(struct ir3_context *ctx, nir_alu_instr *alu)
+       }
+    }
+ 
++   if (emit_pixel_coord(ctx, alu, &dst)) {
++      cp_instrs(def, dst.rpts, dst_sz);
++      ir3_put_def(ctx, &alu->def);
++      return;
++   }
++
+    switch (alu->op) {
+    case nir_op_mov:
+       dst = ir3_MOV_rpt(b, dst_sz, src[0], dst_type);
+@@ -2272,6 +2336,7 @@ get_frag_coord(struct ir3_context *ctx, nir_intrinsic_instr *intr)
+          ir3_COV_rpt(&b, 2, xyzw, TYPE_U32, TYPE_F32);
+       xy = ir3_MUL_F_rpt(&b, 2, xy, 0, create_immed_rpt(&b, 2, fui(1.0 / 16.0)),
+                          0);
++      cp_instrs(ctx->frag_coord_fixed, xyzw.rpts, 2);
+       cp_instrs(xyzw.rpts, xy.rpts, 2);
+       ctx->frag_coord = ir3_create_collect(&b, xyzw.rpts, 4);
+    }
+diff --git a/src/freedreno/ir3/ir3_context.c b/src/freedreno/ir3/ir3_context.c
+index d1c5fad2..6f5003dd 100644
+--- a/src/freedreno/ir3/ir3_context.c
++++ b/src/freedreno/ir3/ir3_context.c
+@@ -111,9 +111,12 @@ ir3_context_init(struct ir3_compiler *compiler, struct ir3_shader *shader,
+ 
+    if (compiler->has_bitwise_triops) {
+       bool triops_progress = false;
++      NIR_PASS(triops_progress, ctx->s, ir3_nir_opt_narrow_bits);
++      NIR_PASS(triops_progress, ctx->s, ir3_nir_opt_masked_shift);
+       NIR_PASS(triops_progress, ctx->s, ir3_nir_opt_triops_bitwise);
+ 
+       if (triops_progress) {
++         NIR_PASS(_, ctx->s, nir_opt_constant_folding);
+          NIR_PASS(_, ctx->s, nir_opt_dce);
+       }
+    }
+diff --git a/src/freedreno/ir3/ir3_context.h b/src/freedreno/ir3/ir3_context.h
+index 093215d8..9b1e80ef 100644
+--- a/src/freedreno/ir3/ir3_context.h
++++ b/src/freedreno/ir3/ir3_context.h
+@@ -65,6 +65,8 @@ struct ir3_context {
+ 
+    /* for fragment shaders, for gl_FrontFacing and gl_FragCoord: */
+    struct ir3_instruction *frag_face, *frag_coord;
++   /* gl_FragCoord.xy as the hardware has it, in 1/16 pixels */
++   struct ir3_instruction *frag_coord_fixed[2];
+ 
+    /* For vertex shaders, keep track of the system values sources */
+    struct ir3_instruction *vertex_id, *instance_id, *view_index;
+diff --git a/src/freedreno/ir3/ir3_nir.h b/src/freedreno/ir3/ir3_nir.h
+index 3f8f0ac4..606af54f 100644
+--- a/src/freedreno/ir3/ir3_nir.h
++++ b/src/freedreno/ir3/ir3_nir.h
+@@ -63,7 +63,58 @@ nir_mem_access_size_align ir3_mem_access_size_align(
+    const void *cb_data);
+ 
+ bool ir3_nir_opt_branch_and_or_not(nir_shader *nir);
++
++/* Is this in the preamble, once ir3_nir_lower_preamble has put it into main? */
++static inline bool
++ir3_nir_in_preamble(const nir_instr *instr)
++{
++   for (nir_cf_node *node = instr->block->cf_node.parent; node;
++        node = node->parent) {
++      if (node->type != nir_cf_node_if)
++         continue;
++      nir_scalar cond = nir_get_scalar(nir_cf_node_as_if(node)->condition.ssa, 0);
++      if (nir_scalar_is_intrinsic(cond) &&
++          nir_scalar_intrinsic_op(cond) == nir_intrinsic_preamble_start_ir3)
++         return true;
++   }
++   return false;
++}
++
++/* (x & mask) shifted by a constant, where the shifted mask is small enough to
++ * be an immediate. Not in the preamble: nothing to save there, and the main
++ * shader's registers would only be shuffled.
++ */
++static inline bool
++is_small_masked_shift(const nir_alu_instr *instr)
++{
++   if (ir3_nir_in_preamble(&instr->instr))
++      return false;
++
++   for (unsigned i = 0; i < instr->def.num_components; i++) {
++      nir_scalar def = nir_get_scalar((nir_def *)&instr->def, i);
++      nir_scalar val = nir_scalar_chase_alu_src(def, 0);
++      nir_scalar shift = nir_scalar_chase_alu_src(def, 1);
++      if (!nir_scalar_is_const(shift) || !nir_scalar_is_alu(val) ||
++          nir_scalar_alu_op(val) != nir_op_iand)
++         return false;
++
++      nir_scalar mask = nir_scalar_chase_alu_src(val, 1);
++      if (!nir_scalar_is_const(mask))
++         mask = nir_scalar_chase_alu_src(val, 0);
++      if (!nir_scalar_is_const(mask))
++         return false;
++
++      uint32_t m = nir_scalar_as_uint(mask);
++      unsigned s = nir_scalar_as_uint(shift) & 31;
++      if ((instr->op == nir_op_ushr ? m >> s : m << s) > 511)
++         return false;
++   }
++   return true;
++}
++
+ bool ir3_nir_opt_triops_bitwise(nir_shader *nir);
++bool ir3_nir_opt_masked_shift(nir_shader *nir);
++bool ir3_nir_opt_narrow_bits(nir_shader *nir);
+ 
+ struct ir3_optimize_options {
+    nir_opt_uub_options opt_uub_options;
+diff --git a/src/freedreno/ir3/ir3_nir_triop_bitwise.py b/src/freedreno/ir3/ir3_nir_triop_bitwise.py
+index c6e8888a..3b8e73bf 100644
+--- a/src/freedreno/ir3/ir3_nir_triop_bitwise.py
++++ b/src/freedreno/ir3/ir3_nir_triop_bitwise.py
+@@ -15,6 +15,24 @@ triops_lowering = [
+ ]
+ 
+ 
++# A field masked in place and then moved: shift first, so the mask joins. Only
++# for masks that end up as an immediate: others may need a register of their own.
++masked_shift = [
++    (('ushr@32(is_small_masked_shift)', ('iand(is_used_once)', 'a', '#b'), '#c'), ('shrm_ir3', 'a', 'c', ('ushr', 'b', 'c'))),
++    (('ishl@32(is_small_masked_shift)', ('iand(is_used_once)', 'a', '#b'), '#c'), ('shlm_ir3', 'a', 'c', ('ishl', 'b', 'c'))),
++]
++
++# Bits of a 16-bit value need not be widened before they are converted.
++narrow_bits = [
++    (('u2f32', ('iand@32(is_used_once)', ('u2u32', 'a@16'), '#b')), ('u2f32', ('iand', 'a', ('u2u16', 'b')))),
++]
++# A 16-bit shift only looks at 4 bits of the count.
++for s in range(1, 16):
++    narrow_bits += [
++        (('u2f32', ('ushr@32(is_used_once)', ('u2u32', 'a@16'), s)), ('u2f32', ('ushr', 'a', s))),
++    ]
++
++
+ def main():
+     parser = argparse.ArgumentParser()
+     parser.add_argument('-p', '--import-path', required=True)
+@@ -29,6 +47,10 @@ def run():
+     print('#include "ir3_nir.h"')
+     print(nir_algebraic.AlgebraicPass("ir3_nir_opt_triops_bitwise",
+                                       triops_lowering).render())
++    print(nir_algebraic.AlgebraicPass("ir3_nir_opt_masked_shift",
++                                      masked_shift).render())
++    print(nir_algebraic.AlgebraicPass("ir3_nir_opt_narrow_bits",
++                                      narrow_bits).render())
+ 
+ 
+ if __name__ == '__main__':
+-- 
+2.56.1.windows.2
+
