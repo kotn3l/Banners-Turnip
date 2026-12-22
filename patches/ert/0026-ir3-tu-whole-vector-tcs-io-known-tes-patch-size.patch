@@ -1,0 +1,85 @@
+From e283ba616caa40c1bd885bba184c109431469a47 Mon Sep 17 00:00:00 2001
+From: kotn3l <kotn3l@gmail.com>
+Date: Tue, 22 Dec 2026 17:55:50 +0100
+Subject: [PATCH] ir3,tu: whole-vector TCS inputs and outputs, known TES patch
+ size
+
+TCS inputs and outputs were split into single components before being
+lowered to ldl(w)/stg, which move up to four. Only split writes with holes
+and tess levels.
+
+Lower gl_PatchVerticesIn of a TES linked with its TCS to the TCS's output
+vertex count, so that range checks of vertices fold.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ src/freedreno/ir3/ir3_nir.c       | 24 +++++++++++++++++++++++-
+ src/freedreno/vulkan/tu_shader.cc | 10 ++++++++++
+ 2 files changed, 33 insertions(+), 1 deletion(-)
+
+diff --git a/src/freedreno/ir3/ir3_nir.c b/src/freedreno/ir3/ir3_nir.c
+index b8a317d9..599d994e 100644
+--- a/src/freedreno/ir3/ir3_nir.c
++++ b/src/freedreno/ir3/ir3_nir.c
+@@ -1596,6 +1596,27 @@ ir3_nir_lower_draw_id(nir_shader *shader)
+                                      nir_metadata_control_flow, NULL);
+ }
+ 
++/* ldl(w)/stg move up to four components. Only what the lowering below cannot
++ * take is split: writes with holes, and tess levels, which are stored one by
++ * one as the factor BO has fewer of them for triangles and isolines.
++ */
++static bool
++ir3_nir_should_scalarize_tcs_io(const nir_intrinsic_instr *intr,
++                                const void *data)
++{
++   if (nir_intrinsic_has_write_mask(intr) &&
++       !util_is_power_of_two_nonzero(nir_intrinsic_write_mask(intr) + 1))
++      return true;
++
++   switch (nir_intrinsic_io_semantics(intr).location) {
++   case VARYING_SLOT_TESS_LEVEL_OUTER:
++   case VARYING_SLOT_TESS_LEVEL_INNER:
++      return true;
++   default:
++      return false;
++   }
++}
++
+ void
+ ir3_nir_lower_variant(struct ir3_shader_variant *so,
+                       const struct ir3_shader_nir_options *options,
+@@ -1625,7 +1646,8 @@ ir3_nir_lower_variant(struct ir3_shader_variant *so,
+          break;
+       case MESA_SHADER_TESS_CTRL:
+          NIR_PASS(_, s, nir_lower_io_to_scalar,
+-                  nir_var_shader_in | nir_var_shader_out, NULL, NULL);
++                  nir_var_shader_in | nir_var_shader_out,
++                  ir3_nir_should_scalarize_tcs_io, NULL);
+          NIR_PASS(_, s, ir3_nir_lower_tess_ctrl, so, so->key.tessellation);
+          NIR_PASS(_, s, ir3_nir_lower_to_explicit_input, so);
+          progress = true;
+diff --git a/src/freedreno/vulkan/tu_shader.cc b/src/freedreno/vulkan/tu_shader.cc
+index 32637592..fe74645f 100644
+--- a/src/freedreno/vulkan/tu_shader.cc
++++ b/src/freedreno/vulkan/tu_shader.cc
+@@ -3959,6 +3959,16 @@ tu_link_shaders(struct tu_device *dev,
+       }
+    }
+ 
++   /* A TES's patches are what its TCS puts out: gl_PatchVerticesIn is known,
++    * and tests of vertices against it fold.
++    */
++   nir_shader *tcs = shaders[MESA_SHADER_TESS_CTRL];
++   nir_shader *tes = shaders[MESA_SHADER_TESS_EVAL];
++   if (tcs && tes && tcs->info.tess.tcs_vertices_out) {
++      NIR_PASS(_, tes, nir_lower_patch_vertices,
++               tcs->info.tess.tcs_vertices_out, NULL);
++   }
++
+    nir_opt_varyings_bulk(link_shaders, link_shaders_count, true, UINT32_MAX,
+                          UINT32_MAX, link_opts, dev->compiler, NULL);
+ 
+-- 
+2.56.1.windows.2
+
