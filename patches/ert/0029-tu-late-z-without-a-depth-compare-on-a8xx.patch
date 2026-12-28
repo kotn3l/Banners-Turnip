@@ -1,0 +1,46 @@
+From 8e7e297f3238a4dcfc857a2de58eb8d2893aa4a2 Mon Sep 17 00:00:00 2001
+From: kotn3l <kotn3l@gmail.com>
+Date: Tue, 29 Dec 2026 00:36:02 +0100
+Subject: [PATCH] tu: late Z for draws without a depth compare on A8XX (GPU
+ hang)
+
+EARLY_Z_LATE_Z without depth writes and with compare op ALWAYS or NEVER hangs
+the GPU; LATE_Z was used for it only while an occlusion query may be running,
+and only looked at the compare op.
+
+- With the depth test off nothing is compared either, whatever the op is.
+- A8XX hangs without any query.
+
+One draw with a stencil test, no depth test and a fragment shader that
+discards hung an Adreno 840 every time, with and without a query. It did not
+with depth writes, with a real compare op, without the stencil test, without the
+discard, or where LATE_Z was used already.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ src/freedreno/vulkan/tu_cmd_buffer.cc | 7 +++++--
+ 1 file changed, 5 insertions(+), 2 deletions(-)
+
+diff --git a/src/freedreno/vulkan/tu_cmd_buffer.cc b/src/freedreno/vulkan/tu_cmd_buffer.cc
+index 9d5e5aee..11cf85bf 100644
+--- a/src/freedreno/vulkan/tu_cmd_buffer.cc
++++ b/src/freedreno/vulkan/tu_cmd_buffer.cc
+@@ -8527,10 +8527,13 @@ tu6_build_depth_plane_z_mode(struct tu_cmd_buffer *cmd, struct tu_cs *cs)
+       cmd->vk.dynamic_graphics_state.ds.depth.compare_op;
+    /* This state combination wedges something in GPU causing hang.
+     * Forcing A6XX_LATE_Z prevents it. Prop driver does the same.
++    *
++    * Without a depth test it is VK_COMPARE_OP_ALWAYS, whatever compare_op says,
++    * and A8XX hangs without an occlusion query as well.
+     */
+    if (zmode == A6XX_EARLY_Z_LATE_Z && !depth_write &&
+-       cmd->state.occlusion_query_may_be_running &&
+-       (compare_op == VK_COMPARE_OP_ALWAYS ||
++       (CHIP >= A8XX || cmd->state.occlusion_query_may_be_running) &&
++       (!depth_test_enable || compare_op == VK_COMPARE_OP_ALWAYS ||
+         compare_op == VK_COMPARE_OP_NEVER)) {
+       zmode = A6XX_LATE_Z;
+    }
+-- 
+2.56.1.windows.2
+
