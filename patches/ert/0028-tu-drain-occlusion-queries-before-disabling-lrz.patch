@@ -1,0 +1,83 @@
+From 36a931d1fcd1fb8d40ce55227a1af1b56a4cc4c4 Mon Sep 17 00:00:00 2001
+From: kotn3l <kotn3l@gmail.com>
+Date: Mon, 28 Dec 2026 21:59:40 +0100
+Subject: [PATCH] tu: drain occlusion queries before disabling LRZ for a
+ secondary
+
+Executing a secondary command buffer in a render pass without valid LRZ set
+GRAS_SC_BIN_CNTL.FORCE_LRZ_DIS with CP_REG_RMW, before every secondary. Since
+the barrier after each paused occlusion query runs only in GMEM (0018), that
+packet could follow a query's ZPASS_DONE without one in sysmem, and A8XX then
+hung now and then: a random test drawing through secondaries with queries of
+their own lost the device in about a third of its runs, and in none of 50
+without this register write.
+
+Write it once per render pass, after the barrier if samples were counted.
+The write itself already waited for idle.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ src/freedreno/vulkan/tu_clear_blit.cc |  2 ++
+ src/freedreno/vulkan/tu_cmd_buffer.h  |  6 ++++++
+ src/freedreno/vulkan/tu_lrz.cc        | 18 ++++++++++++++++++
+ 3 files changed, 26 insertions(+)
+
+diff --git a/src/freedreno/vulkan/tu_clear_blit.cc b/src/freedreno/vulkan/tu_clear_blit.cc
+index 9e306159..d5096de6 100644
+--- a/src/freedreno/vulkan/tu_clear_blit.cc
++++ b/src/freedreno/vulkan/tu_clear_blit.cc
+@@ -1947,6 +1947,8 @@ r3d_setup(struct tu_cmd_buffer *cmd,
+          tu_cs_emit_regs(cs, GRAS_SC_BIN_CNTL(CHIP, .buffers_location = BUFFERS_IN_SYSMEM));
+       } else {
+          tu_cs_emit_regs(cs, GRAS_SC_BIN_CNTL(CHIP));
++         /* That cleared FORCE_LRZ_DIS. */
++         cmd->state.rp.lrz_force_disable_emitted = false;
+       }
+ 
+       tu_cs_emit_regs(cs, RB_CNTL(CHIP, .buffers_location = BUFFERS_IN_SYSMEM));
+diff --git a/src/freedreno/vulkan/tu_cmd_buffer.h b/src/freedreno/vulkan/tu_cmd_buffer.h
+index e2795a1b..0809f43c 100644
+--- a/src/freedreno/vulkan/tu_cmd_buffer.h
++++ b/src/freedreno/vulkan/tu_cmd_buffer.h
+@@ -327,6 +327,12 @@ struct tu_render_pass_state
+    bool disable_gmem;
+    bool sysmem_single_prim_mode;
+    bool lrz_disable_for_next_rp;
++   /* GRAS_SC_BIN_CNTL.FORCE_LRZ_DIS was set in this command buffer's draw_cs,
++    * and stays set until the render pass (or tile) ends, or r3d_setup() writes
++    * the register. Not merged: it says
++    * nothing about the draw_cs of another command buffer.
++    */
++   bool lrz_force_disable_emitted;
+    /* Sticky for the RP duration */
+    bool lrz_write_disabled;
+ 
+diff --git a/src/freedreno/vulkan/tu_lrz.cc b/src/freedreno/vulkan/tu_lrz.cc
+index 7cfa760a..04ff4330 100644
+--- a/src/freedreno/vulkan/tu_lrz.cc
++++ b/src/freedreno/vulkan/tu_lrz.cc
+@@ -206,6 +206,24 @@ tu_lrz_emit_force_disable_for_rp(struct tu_cmd_buffer *cmd, struct tu_cs *cs)
+    if (CHIP >= A7XX) {
+       const struct tu_reg_value reg = GRAS_SC_BIN_CNTL(CHIP, .force_lrz_dis = true);
+ 
++      /* Once is enough: every secondary executed in a render pass without
++       * valid LRZ comes here, and CP_REG_RMW waits for idle each time.
++       */
++      if (cmd->state.rp.lrz_force_disable_emitted)
++         return;
++      cmd->state.rp.lrz_force_disable_emitted = true;
++
++      /* In sysmem, occlusion queries paused in draw_cs leave out their barrier
++       * (emit_occlusion_query_pause). A8XX hangs now and then if this packet
++       * follows them without one.
++       */
++      if (CHIP >= A8XX &&
++          cmd->state.rp.has_zpass_done_sample_count_write_in_rp) {
++         tu_cs_emit_wfi(cs);
++         tu_cs_emit_pkt7(cs, CP_BARRIER, 1);
++         tu_cs_emit(cs, 1);
++      }
++
+       cs->rmw(reg, { .src0 = ~0u, .src1 = reg.value });
+    } else {
+       /* A6XX does not support GRAS_SC_BIN_CNTL.FORCE_LRZ_DIS */
