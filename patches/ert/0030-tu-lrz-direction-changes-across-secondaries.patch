@@ -1,0 +1,85 @@
+From f09fdfb5e66334e05aa7ec89657d419d796ea349 Mon Sep 17 00:00:00 2001
+From: kotn3l <kotn3l@gmail.com>
+Date: Tue, 29 Dec 2026 12:47:57 +0100
+Subject: [PATCH] tu: LRZ direction changes across secondary command buffers
+
+A secondary command buffer starts with an unknown depth direction and relies
+on the GPU's direction tracking. The GPU's direction is only set where LRZ is
+written, so after a secondary that wrote depth without LRZ writes (its stencil
+test could kill fragments) the next one tested against stale LRZ in the other
+direction, and fragments that pass the depth test were dropped.
+
+Track the directions a command buffer tests LRZ with, and invalidate LRZ
+before executing a secondary that tests in another direction than depth was
+written with, unless the GPU knows that direction, or that writes depth in the
+other direction.
+
+Found on an Adreno 840 by comparing random draws in secondaries with the same
+draws in a primary: 2 of about 1000 scenes differed, not with TU_DEBUG=nolrz.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ src/freedreno/vulkan/tu_lrz.cc | 23 +++++++++++++++++++++++
+ src/freedreno/vulkan/tu_lrz.h  |  5 +++++
+ 2 files changed, 28 insertions(+)
+
+diff --git a/src/freedreno/vulkan/tu_lrz.cc b/src/freedreno/vulkan/tu_lrz.cc
+index 04ff4330..cac05be8 100644
+--- a/src/freedreno/vulkan/tu_lrz.cc
++++ b/src/freedreno/vulkan/tu_lrz.cc
+@@ -1169,6 +1169,26 @@ tu_lrz_flush_valid_at_secondary_rp_boundary(
+    const struct tu_lrz_state &secondary_lrz,
+    struct tu_cs *cs)
+ {
++   /* A secondary doesn't know the direction depth was written with before it,
++    * and leaves it to the GPU to disable LRZ for the other one. The GPU only
++    * knows the direction if LRZ was written too: after depth writes with LRZ
++    * writes disabled (e.g. the stencil test may kill fragments) LRZ is too old
++    * to be tested in the other direction. In a primary the draw's LRZ test is
++    * skipped, see tu6_calculate_lrz_state().
++    *
++    * Depth written in both directions invalidates LRZ, as in a primary.
++    */
++   const enum tu_lrz_direction prev_direction = cmd->state.lrz.prev_direction;
++   if (cmd->state.lrz.valid && prev_direction != TU_LRZ_UNKNOWN) {
++      const bool writes_other = secondary_lrz.prev_direction != TU_LRZ_UNKNOWN &&
++                                secondary_lrz.prev_direction != prev_direction;
++      const bool tests_other =
++         secondary_lrz.tested_directions & ~BITFIELD_BIT(prev_direction);
++
++      if (writes_other || (tests_other && !cmd->state.lrz.gpu_dir_set))
++         tu_lrz_invalidate(cmd, "Compare-op direction change in secondary cmdbuf");
++   }
++
+    const bool lrz_blending_skipped_color_writes =
+       cmd->state.lrz.color_written_with_z_test &&
+       secondary_lrz.has_lrz_write_with_skipped_color_writes;
+@@ -1575,6 +1595,9 @@ tu6_calculate_lrz_state(struct tu_cmd_buffer *cmd,
+    if (!cmd->state.lrz.enabled)
+       memset(&gras_lrz_cntl, 0, sizeof(gras_lrz_cntl));
+ 
++   if (cmd->state.lrz.enabled && lrz_direction != TU_LRZ_UNKNOWN)
++      cmd->state.lrz.tested_directions |= BITFIELD_BIT(lrz_direction);
++
+    if (cmd->state.lrz.enabled && gras_lrz_cntl.lrz_write &&
+        cmd->state.lrz.prev_direction != TU_LRZ_UNKNOWN) {
+       cmd->state.lrz.gpu_dir_set = true;
+diff --git a/src/freedreno/vulkan/tu_lrz.h b/src/freedreno/vulkan/tu_lrz.h
+index c475655d..d70e4154 100644
+--- a/src/freedreno/vulkan/tu_lrz.h
++++ b/src/freedreno/vulkan/tu_lrz.h
+@@ -51,6 +51,11 @@ struct tu_lrz_state
+    bool store : 1;
+ 
+    enum tu_lrz_direction prev_direction;
++
++   /* The directions draws were LRZ tested with, as BITFIELD_BIT(enum
++    * tu_lrz_direction).
++    */
++   uint8_t tested_directions;
+ };
+ 
+ struct tu_render_pass_state;
+-- 
+2.56.1.windows.2
+
