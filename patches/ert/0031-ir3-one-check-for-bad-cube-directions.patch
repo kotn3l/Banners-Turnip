@@ -1,0 +1,99 @@
+From a5ecd2e58aaff8413660b1ffa3a28c829106b87a Mon Sep 17 00:00:00 2001
+From: kotn3l <kotn3l@gmail.com>
+Date: Wed, 30 Dec 2026 01:56:35 +0100
+Subject: [PATCH] ir3: one check for bad cube map directions on A8XX
+
+The squared length of the direction is NaN, infinite or zero for all that can
+hang the GPU, which one integer comparison tells: 8 instructions per lookup
+instead of 16. IR3_ERT_CUBE picks the old way or none, for tests.
+---
+ src/freedreno/ir3/ir3_nir.c | 51 +++++++++++++++++++++++++++----------
+ 1 file changed, 37 insertions(+), 14 deletions(-)
+
+diff --git a/src/freedreno/ir3/ir3_nir.c b/src/freedreno/ir3/ir3_nir.c
+index 599d994e..a36be3fd 100644
+--- a/src/freedreno/ir3/ir3_nir.c
++++ b/src/freedreno/ir3/ir3_nir.c
+@@ -749,13 +749,21 @@ ir3_nir_min_lod_workaround(nir_shader *shader)
+ 
+ /* Sampling a cube map with a direction that has no defined face projection
+  * (a NaN component, the zero vector, or more than one infinite component)
+- * can hang the GPU. Such directions give undefined results, so replace NaN
+- * with zero, clamp to finite values and turn the zero vector into +Z.
++ * can hang the GPU. Such directions give undefined results, so use +Z instead.
++ *
++ * The squared length tells them all at once: it is NaN, infinite or zero, and
++ * as an integer less one not below that of infinity less one. This takes in
++ * finite directions longer than about 1e19 or shorter than 1e-19 as well. For
++ * 16 bits, where that is anything over 255, look at each component.
++ *
++ * For tests, IR3_ERT_CUBE is "components" for that with 32 bits too, or "off".
+  */
+ static bool
+ ir3_nir_lower_cube_coord_cb(struct nir_builder *b, nir_tex_instr *tex,
+                             void *_data)
+ {
++   const char *way = _data;
++
+    if (tex->sampler_dim != GLSL_SAMPLER_DIM_CUBE)
+       return false;
+ 
+@@ -768,19 +776,29 @@ ir3_nir_lower_cube_coord_cb(struct nir_builder *b, nir_tex_instr *tex,
+    nir_def *coord = tex->src[src_idx].src.ssa;
+    unsigned bit_size = coord->bit_size;
+    nir_def *dir = nir_trim_vector(b, coord, 3);
+-   nir_def *max = nir_imm_floatN_t(b, bit_size == 16 ? 65504.0 : FLT_MAX,
+-                                   bit_size);
++   nir_def *z;
++
++   if (bit_size == 32 && !(way && !strcmp(way, "components"))) {
++      nir_def *len2 = nir_fdot(b, dir, dir);
++      nir_def *usable = nir_ult_imm(b, nir_iadd_imm(b, len2, -1), 0x7f7fffff);
++
++      dir = nir_bcsel(b, usable, dir, nir_imm_vec3(b, 0.0, 0.0, 1.0));
++      z = nir_channel(b, dir, 2);
++   } else {
++      nir_def *max = nir_imm_floatN_t(b, bit_size == 16 ? 65504.0 : FLT_MAX,
++                                      bit_size);
+ 
+-   dir = nir_bcsel(b, nir_fisnan(b, dir), nir_imm_zero(b, 3, bit_size), dir);
+-   dir = nir_fclamp(b, dir, nir_fneg(b, max), max);
++      dir = nir_bcsel(b, nir_fisnan(b, dir), nir_imm_zero(b, 3, bit_size), dir);
++      dir = nir_fclamp(b, dir, nir_fneg(b, max), max);
+ 
+-   nir_def *abs = nir_fabs(b, dir);
+-   nir_def *major = nir_fmax(b, nir_fmax(b, nir_channel(b, abs, 0),
+-                                         nir_channel(b, abs, 1)),
+-                             nir_channel(b, abs, 2));
+-   nir_def *z = nir_bcsel(b, nir_feq_imm(b, major, 0.0),
+-                          nir_imm_floatN_t(b, 1.0, bit_size),
+-                          nir_channel(b, dir, 2));
++      nir_def *abs = nir_fabs(b, dir);
++      nir_def *major = nir_fmax(b, nir_fmax(b, nir_channel(b, abs, 0),
++                                            nir_channel(b, abs, 1)),
++                                nir_channel(b, abs, 2));
++      z = nir_bcsel(b, nir_feq_imm(b, major, 0.0),
++                    nir_imm_floatN_t(b, 1.0, bit_size),
++                    nir_channel(b, dir, 2));
++   }
+ 
+    nir_def *comps[4] = {
+       nir_channel(b, dir, 0),
+@@ -798,8 +816,13 @@ ir3_nir_lower_cube_coord_cb(struct nir_builder *b, nir_tex_instr *tex,
+ static bool
+ ir3_nir_lower_cube_coord(nir_shader *shader)
+ {
++   const char *way = getenv("IR3_ERT_CUBE");
++
++   if (way && !strcmp(way, "off"))
++      return false;
++
+    return nir_shader_tex_pass(shader, ir3_nir_lower_cube_coord_cb,
+-                              nir_metadata_control_flow, NULL);
++                              nir_metadata_control_flow, (void *)way);
+ }
+ 
+ void
+-- 
+2.56.1.windows.2
+
